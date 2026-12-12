@@ -539,6 +539,7 @@ class SessionResumeTest {
     private static final String SECURE = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
     private static final String CONFIG = "CLAUDE_CONFIG_DIR";
 
+    @SuppressWarnings("null")
     static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> secureStorageCases() {
         return java.util.stream.Stream.of(
                 org.junit.jupiter.params.provider.Arguments.of(Map.of(), Map.of(), ""),

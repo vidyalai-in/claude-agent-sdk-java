@@ -191,7 +191,6 @@ class TransportSandboxMergeTest {
                     js("{'enabled': true, 'network': {'allowedDomains': ['a.example'], 'allowLocalBinding': true}}"));
         }
 
-        @SuppressWarnings("unchecked")
         @Test
         void nullWithoutASettingsValueIsLeftOut() {
             SandboxSettings option = SandboxSettings.builder()

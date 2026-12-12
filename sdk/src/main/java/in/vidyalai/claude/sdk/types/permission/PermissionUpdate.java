@@ -302,21 +302,25 @@ public final class PermissionUpdate {
     public Map<String, Object> toMap() {
         Map<String, Object> result = new HashMap<>();
         result.put(TYPE, type.getValue());
-        result.put(DEST, ((destination != null)
-                ? destination.getValue()
+        PermissionUpdateDestination dest = destination;
+        result.put(DEST, ((dest != null)
+                ? dest.getValue()
                 : PermissionUpdateDestination.SESSION.getValue()));
 
         switch (type) {
             case ADD_RULES, REPLACE_RULES, REMOVE_RULES -> {
-                if (rules == null) {
+                // Locals, so the null checks below hold for the uses after them.
+                List<PermissionRuleValue> ruleList = rules;
+                PermissionBehavior ruleBehavior = behavior;
+                if (ruleList == null) {
                     throw new IllegalArgumentException("PermissionUpdate(type=" + type.getValue()
                             + ") has no rules. Set rules to a list of PermissionRuleValue.");
                 }
-                if (behavior == null) {
+                if (ruleBehavior == null) {
                     throw new IllegalArgumentException("PermissionUpdate(type=" + type.getValue()
                             + ") has no behavior. Set behavior to ALLOW, DENY or ASK.");
                 }
-                result.put(RULES, rules.stream()
+                result.put(RULES, ruleList.stream()
                         .map(rule -> {
                             Map<String, Object> ruleMap = new HashMap<>();
                             ruleMap.put(TOOL_NAME, rule.toolName());
@@ -326,14 +330,15 @@ public final class PermissionUpdate {
                             return ruleMap;
                         })
                         .toList());
-                result.put(BEHAVIOR, behavior.getValue());
+                result.put(BEHAVIOR, ruleBehavior.getValue());
             }
             case SET_MODE -> {
-                if (mode == null) {
+                PermissionMode setMode = mode;
+                if (setMode == null) {
                     throw new IllegalArgumentException("PermissionUpdate(type=setMode) has no mode. "
                             + "Set mode to a permission mode such as ACCEPT_EDITS.");
                 }
-                result.put(MODE, mode.getValue());
+                result.put(MODE, setMode.getValue());
             }
             case ADD_DIRS, REMOVE_DIRS -> {
                 if (directories == null) {

@@ -890,7 +890,7 @@ public class SubprocessCLITransport implements Transport {
      * tree is built anew on each call, so merging into it never changes the
      * caller's option.
      */
-    @SuppressWarnings("unchecked")
+    @SuppressWarnings({ "unchecked", "null" })
     private static Map<String, Object> sandboxOptionTree(SandboxSettings sandbox) {
         Object tree;
         try {

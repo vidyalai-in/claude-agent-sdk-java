@@ -3250,6 +3250,10 @@ public class QueryHandler implements AutoCloseable {
         } finally {
             queueLock.unlock();
         }
+        if (message == null) {
+            // Not reached: the loop is left with a message or by returning.
+            return null;
+        }
 
         Object type = message.get("type");
         if ("end".equals(type)) {

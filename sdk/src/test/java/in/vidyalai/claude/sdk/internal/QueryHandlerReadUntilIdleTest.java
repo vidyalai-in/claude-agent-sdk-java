@@ -35,7 +35,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
  * wake-up and no-frame-lost tests instead.
  */
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
-@SuppressWarnings("null")
 class QueryHandlerReadUntilIdleTest {
 
     private final List<QueryHandler> handlers = new ArrayList<>();

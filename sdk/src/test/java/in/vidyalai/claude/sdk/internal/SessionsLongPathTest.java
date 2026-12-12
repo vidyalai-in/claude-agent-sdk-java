@@ -41,6 +41,7 @@ import in.vidyalai.claude.sdk.types.message.SDKSessionInfo;
  * The worktree cases build real git repos (Python monkeypatches
  * {@code _get_worktree_paths}) and are skipped when git is missing.
  */
+@SuppressWarnings("null")
 class SessionsLongPathTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();

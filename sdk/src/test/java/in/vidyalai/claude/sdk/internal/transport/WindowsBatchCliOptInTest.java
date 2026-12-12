@@ -302,6 +302,7 @@ class WindowsBatchCliOptInTest {
             }
         }
 
+        @SuppressWarnings("null")
         @Test
         void aTwoArgumentOptionIsNamedByThePrecedingFlag() {
             // --settings keeps its value as a separate argument.
@@ -318,6 +319,7 @@ class WindowsBatchCliOptInTest {
             }
         }
 
+        @SuppressWarnings("null")
         @Test
         void anAttachedValueIsNamedByItsOwnFlag() {
             // The flag comes from the argument itself, not the one before it.

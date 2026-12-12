@@ -132,7 +132,6 @@ class PermissionUpdatesResponseTest {
     }
 
     @Test
-    @SuppressWarnings("removal")
     void sendsNoUpdatesIfOneIsMalformed() throws Exception {
         // The malformed one may be a restriction the others depend on.
         CanUseTool allowWithUpdates = (tool, input, context) -> CompletableFuture.completedFuture(

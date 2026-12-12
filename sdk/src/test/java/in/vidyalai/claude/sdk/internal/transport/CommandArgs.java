@@ -9,6 +9,7 @@ import java.util.List;
  * {@code flag_values}, {@code flag_value} and {@code two_argument_value}
  * helpers of the Python SDK's {@code tests/test_transport.py}.
  */
+@SuppressWarnings("null")
 final class CommandArgs {
 
     private CommandArgs() {

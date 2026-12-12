@@ -34,7 +34,6 @@ import in.vidyalai.claude.sdk.types.session.SessionStoreEntry;
  * transport-level half is {@code TransportFlagValueTest#continueIsNotForwardedWithASessionStore}.
  */
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
-@SuppressWarnings("null")
 class ContinueWithEmptyStoreTest {
 
     @TempDir
