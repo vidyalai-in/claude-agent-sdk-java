@@ -61,9 +61,7 @@ class SkillNameValidationTest {
     }
 
     private static String allowedToolsValue(List<String> cmd) {
-        int idx = cmd.indexOf("--allowedTools");
-        assertThat(idx).isGreaterThanOrEqualTo(0);
-        return cmd.get(idx + 1);
+        return CommandArgs.flagValue(cmd, "--allowedTools");
     }
 
     @SuppressWarnings("null")

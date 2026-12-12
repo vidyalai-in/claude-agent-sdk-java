@@ -20,6 +20,7 @@ import in.vidyalai.claude.sdk.exceptions.CLIConnectionException;
 import in.vidyalai.claude.sdk.exceptions.ClaudeSDKException;
 import in.vidyalai.claude.sdk.internal.CanUseToolConfig;
 import in.vidyalai.claude.sdk.internal.McpServers;
+import in.vidyalai.claude.sdk.internal.MessageParser;
 import in.vidyalai.claude.sdk.internal.QueryHandler;
 import in.vidyalai.claude.sdk.internal.SessionResume;
 import in.vidyalai.claude.sdk.internal.SessionStoreValidation;
@@ -134,6 +135,14 @@ public class ClaudeSDKClient implements AutoCloseable {
     private static final Logger logger = Logger.getLogger(ClaudeSDKClient.class.getName());
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /**
+     * How long {@link #receiveResponse()}, reading until idle, waits for a
+     * turn's result after an "idle" that arrived inside that turn (some CLI
+     * versions send "idle" just before the result). Package-private and
+     * mutable only so tests can shorten it.
+     */
+    static volatile Duration idleResultGrace = Duration.ofSeconds(5);
 
     private final ClaudeAgentOptions options;
     @Nullable
@@ -360,8 +369,10 @@ public class ClaudeSDKClient implements AutoCloseable {
                 extractSystemPromptSnapshot(effectiveOptions),
                 effectiveOptions.skills(),
                 effectiveOptions.forwardSubagentText(),
+                effectiveOptions.askWhenAutoModeCannotCheck(),
                 effectiveOptions.verbatimPrompts(),
                 QueryHandler.runEndCeilingMs(effectiveOptions.env()),
+                effectiveOptions.waitForBackgroundAgents(),
                 initializeTimeout,
                 effectiveOptions.maxMsgQSize());
         query = q;
@@ -390,8 +401,8 @@ public class ClaudeSDKClient implements AutoCloseable {
         if (initialPrompt != null) {
             Map<String, Object> message = userMessage(initialPrompt, "default");
             try {
-                String json = MAPPER.writeValueAsString(
-                        QueryHandler.stampUserMessage(message, effectiveOptions.verbatimPrompts()));
+                String json = MAPPER.writeValueAsString(q.trackPrompt(
+                        QueryHandler.stampUserMessage(message, effectiveOptions.verbatimPrompts())));
                 chosen.write(json + "\n");
             } catch (JsonProcessingException e) {
                 throw new CLIConnectionException("Failed to serialize initial prompt", e);
@@ -444,8 +455,8 @@ public class ClaudeSDKClient implements AutoCloseable {
         Map<String, Object> message = userMessage(prompt, sessionId);
 
         try {
-            transport.write(MAPPER.writeValueAsString(
-                    QueryHandler.stampUserMessage(message, options.verbatimPrompts())) + "\n");
+            transport.write(MAPPER.writeValueAsString(query.trackPrompt(
+                    QueryHandler.stampUserMessage(message, options.verbatimPrompts()))) + "\n");
         } catch (JsonProcessingException e) {
             throw new CLIConnectionException("Failed to serialize message", e);
         }
@@ -556,8 +567,8 @@ public class ClaudeSDKClient implements AutoCloseable {
                 message = withSession;
             }
             try {
-                transport.write(MAPPER.writeValueAsString(
-                        QueryHandler.stampUserMessage(message, options.verbatimPrompts())) + "\n");
+                transport.write(MAPPER.writeValueAsString(query.trackPrompt(
+                        QueryHandler.stampUserMessage(message, options.verbatimPrompts()))) + "\n");
             } catch (JsonProcessingException e) {
                 throw new CLIConnectionException("Failed to serialize streamed message", e);
             }
@@ -625,6 +636,23 @@ public class ClaudeSDKClient implements AutoCloseable {
      * manually check for ResultMessage.
      *
      * <p>
+     * With {@link ClaudeAgentOptions#waitForBackgroundAgents()} set, the
+     * response goes on past a ResultMessage while Claude Code reports it is
+     * still busy (for example, a background sub-agent is running): the turns
+     * Claude runs when such work finishes, and their ResultMessages, are
+     * yielded too, until Claude reports that it is idle. See that option for
+     * when the wait ends.
+     *
+     * <p>
+     * Without {@code waitForBackgroundAgents} the final message is always a
+     * ResultMessage. With it, the response can hold several and can end on
+     * another message. It can hold no ResultMessage at all if you call
+     * {@link #interrupt()} between turns and then read what is left. Either
+     * way, {@link #disconnect()} (from the loop body or another thread) ends
+     * the response early and without an error, perhaps with no
+     * ResultMessage.
+     *
+     * <p>
      * An interrupt while waiting for a message is reported as in
      * {@link #receiveMessages()}: a {@link ClaudeSDKException} caused by the
      * {@link InterruptedException}, with the interrupt flag restored.
@@ -646,9 +674,14 @@ public class ClaudeSDKClient implements AutoCloseable {
      * @throws CLIConnectionException if not connected
      * @throws IllegalStateException  if client is closed
      */
+    @SuppressWarnings("null")
     public Iterable<Message> receiveResponse() throws CLIConnectionException {
         ensureConnected();
 
+        QueryHandler q = query;
+        if (q.readUntilIdle()) {
+            return () -> new UntilIdleIterator(q);
+        }
         return () -> new Iterator<>() {
 
             private final Iterator<Message> inner = receiveMessages();
@@ -686,6 +719,261 @@ public class ClaudeSDKClient implements AutoCloseable {
             }
 
         };
+    }
+
+    /**
+     * {@link #receiveResponse()} with {@code waitForBackgroundAgents} set.
+     *
+     * <p>
+     * Ends:
+     * <ul>
+     * <li>at the first result, if the CLI reports no session state;</li>
+     * <li>at a result that answers one of this call's prompts while another
+     * prompt is unanswered or queued (that one is the next call's);</li>
+     * <li>at a result or an "idle" read between turns, once the CLI is idle.
+     * Other frames never end the wait, even while the state reads "idle" (a
+     * finished shell's {@code task_notification} can arrive then);</li>
+     * <li>{@link #idleResultGrace} (5 seconds) after an "idle", if this
+     * call's own prompt has not started a turn by then. Its answer is then the
+     * next call's to read;</li>
+     * <li>after {@code interrupt()}, at an "idle" with no prompt outstanding,
+     * even if this call has read no result;</li>
+     * <li>when a later prompt is sent, after this call has read its own answer
+     * (or once a result has been read, if the call began with no prompt
+     * outstanding);</li>
+     * <li>at the end of the stream, or when the client disconnects;</li>
+     * <li>when {@code CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS} passes between
+     * turns. The clock restarts at each result, at each "running" and when
+     * the last tracked background agent finishes. It is off during a turn,
+     * while the CLI reports "requires_action", and while a background agent
+     * the reader saw start is still running.</li>
+     * </ul>
+     *
+     * <p>
+     * Each step runs when the next message is asked for, as a Python
+     * generator's would: what the loop body does with a message (send another
+     * prompt, call {@code interrupt()}) is seen before the iterator decides
+     * whether that message ended the response, and the time the body takes
+     * does not count against a deadline.
+     */
+    private final class UntilIdleIterator implements Iterator<Message> {
+
+        private final QueryHandler q;
+        @Nullable
+        private final Duration ceiling;
+        // waiting: a result was yielded and the CLI still reports it is busy.
+        // turnOpen: a turn started after that result and has not ended; its
+        // result ends the wait, not an 'idle' ahead of it (some CLI versions
+        // send 'idle' just before the result).
+        // answered: this call has yielded the result of one of the app's
+        // prompts. After that, or if no prompt was outstanding when the call
+        // began, a prompt still unanswered is a later call's.
+        // heldForAgent: the ceiling is off because a background agent the
+        // reader saw start has not finished yet.
+        private boolean waiting;
+        private boolean turnOpen;
+        private boolean answered;
+        private boolean heldForAgent;
+        private boolean hadOwnPrompt;
+        private boolean started;
+        private boolean finished;
+        // A System.nanoTime() value, or null for no deadline.
+        @Nullable
+        private Long deadline;
+        @Nullable
+        private Message next;
+        // The frame last yielded, whose follow-up runs at the next hasNext().
+        @Nullable
+        private Map<String, Object> yieldedFrame;
+        @Nullable
+        private Message yieldedMessage;
+
+        UntilIdleIterator(QueryHandler q) {
+            this.q = q;
+            this.ceiling = QueryHandler.runEndCeiling(options.env());
+        }
+
+        @Override
+        public boolean hasNext() {
+            if (next != null) {
+                return true;
+            }
+            if (finished) {
+                return false;
+            }
+            try {
+                return advance();
+            } catch (ClaudeSDKException e) {
+                if (!(e.getCause() instanceof InterruptedException)) {
+                    finished = true;
+                }
+                throw e;
+            } catch (RuntimeException | Error e) {
+                finished = true;
+                throw e;
+            }
+        }
+
+        @Override
+        public Message next() {
+            if (!hasNext()) {
+                throw new NoSuchElementException();
+            }
+            Message msg = next;
+            next = null;
+            return msg;
+        }
+
+        private boolean advance() {
+            if (!started) {
+                started = true;
+                hadOwnPrompt = q.unansweredPrompts() > 0;
+            }
+            Map<String, Object> pendingFrame = yieldedFrame;
+            if (pendingFrame != null) {
+                Message pendingMessage = yieldedMessage;
+                yieldedFrame = null;
+                yieldedMessage = null;
+                boolean ends = QueryHandler.isSessionStateFrame(pendingFrame)
+                        ? afterStateFrame()
+                        : afterFrame(pendingFrame, pendingMessage);
+                if (ends) {
+                    finished = true;
+                    return false;
+                }
+            }
+            while (true) {
+                Map<String, Object> data = q.receiveFrame(deadline, waiting ? this::laterPromptPending : null);
+                if (data == null) {
+                    Long passed = deadline;
+                    if ((passed != null) && ((System.nanoTime() - passed) >= 0) && q.backgroundAgentsRunning()) {
+                        // A background agent started as the clock ran out:
+                        // the ceiling does not cut one off (nor does the
+                        // handler's own, endRunAtCeiling).
+                        deadline = null;
+                        heldForAgent = true;
+                        continue;
+                    }
+                    // End of stream, ceiling passed, a new prompt was sent,
+                    // or the client disconnected.
+                    finished = true;
+                    return false;
+                }
+                if (QueryHandler.isSessionStateFrame(data)) {
+                    Message stateMessage = QueryHandler.isHostOnlyFrame(data) ? null : MessageParser.parse(data);
+                    if (stateMessage != null) {
+                        return emit(data, stateMessage);
+                    }
+                    if (afterStateFrame()) {
+                        finished = true;
+                        return false;
+                    }
+                    continue;
+                }
+                Message message = MessageParser.parse(data);
+                if (message != null) {
+                    return emit(data, message);
+                }
+                if (afterFrame(data, null)) {
+                    finished = true;
+                    return false;
+                }
+            }
+        }
+
+        private boolean emit(Map<String, Object> data, Message message) {
+            next = message;
+            yieldedFrame = data;
+            yieldedMessage = message;
+            return true;
+        }
+
+        private boolean laterPromptPending() {
+            return (answered || !hadOwnPrompt) && (q.unansweredPrompts() > 0);
+        }
+
+        @Nullable
+        private Long arm(@Nullable Duration wait) {
+            return (wait == null) ? null : System.nanoTime() + wait.toNanos();
+        }
+
+        private Duration grace() {
+            Duration g = idleResultGrace;
+            return ((ceiling == null) || (g.compareTo(ceiling) < 0)) ? g : ceiling;
+        }
+
+        /**
+         * The deadline for a wait between turns: none while the CLI waits for
+         * a permission answer or an elicitation, or while a background agent
+         * is still running; otherwise the ceiling, from now.
+         */
+        @Nullable
+        private Long betweenTurns() {
+            heldForAgent = q.backgroundAgentsRunning();
+            if (heldForAgent || "requires_action".equals(q.consumedSessionState())) {
+                return null;
+            }
+            return arm(ceiling);
+        }
+
+        /** After a session-state frame; true if the response ends. */
+        private boolean afterStateFrame() {
+            String state = q.consumedSessionState();
+            if (waiting) {
+                if ("idle".equals(state) && !turnOpen) {
+                    if (answered || (q.unansweredPrompts() == 0)) {
+                        return true;
+                    }
+                    // This 'idle' is left over from a background turn: this
+                    // call's own prompt has yet to start its turn.
+                    deadline = arm(grace());
+                } else if ("idle".equals(state)) {
+                    // The open turn's result should follow at once.
+                    deadline = arm(grace());
+                } else if ("requires_action".equals(state)) {
+                    // The CLI is waiting for a permission answer (canUseTool)
+                    // or an elicitation, which the ceiling must not cut off.
+                    deadline = null;
+                } else if (!turnOpen) {
+                    deadline = betweenTurns();
+                }
+            } else if (q.interrupted() && "idle".equals(state) && (q.unansweredPrompts() == 0)) {
+                // interrupt() between turns stops the background agents, and
+                // the CLI then goes idle without another result.
+                return true;
+            }
+            return false;
+        }
+
+        /** After any other frame; true if the response ends. */
+        private boolean afterFrame(Map<String, Object> data, @Nullable Message message) {
+            if (message instanceof ResultMessage) {
+                answered = answered || q.lastResultAnsweredPrompt();
+                String state = q.consumedSessionState();
+                boolean morePrompts = (q.unansweredPrompts() > 0) || (QueryHandler.queuedTurnCount(data) > 0);
+                if ((state == null) || (answered && morePrompts) || ("idle".equals(state) && !morePrompts)) {
+                    return true;
+                }
+                // Background work is owed a turn, or this call's own prompt
+                // is still queued behind the turn that just ended.
+                waiting = true;
+                turnOpen = false;
+                deadline = betweenTurns();
+                if ("idle".equals(state) && !q.backgroundAgentsRunning()) {
+                    deadline = arm(grace());
+                }
+            } else if (waiting && QueryHandler.startsMainTurn(data)) {
+                turnOpen = true;
+                deadline = null;
+            } else if (waiting && !turnOpen && (heldForAgent != q.backgroundAgentsRunning())) {
+                // A background agent started or finished between turns. The
+                // ceiling is off while one runs and starts over in full once
+                // none is left, so the turn that handles it is not cut short.
+                deadline = betweenTurns();
+            }
+            return false;
+        }
+
     }
 
     /**
@@ -883,6 +1171,19 @@ public class ClaudeSDKClient implements AutoCloseable {
      * when another thread is already disconnecting and cancels that
      * callback), it returns at once with the interrupt flag set and leaves
      * the work to the other thread.
+     *
+     * <p>
+     * With the built-in transport, Claude Code is then given 5 seconds to
+     * exit once its input is closed. If it is still running after that (still
+     * writing a reply, or waiting on background work), it is stopped, that
+     * work is lost, and a warning is logged. To let background sub-agents finish first, see
+     * {@link ClaudeAgentOptions#waitForBackgroundAgents()}.
+     *
+     * <p>
+     * A loop still reading messages ({@link #receiveResponse()} or
+     * {@link #receiveMessages()}, on this thread or another) ends without an
+     * error. Messages that it has not read yet are dropped, an unread error
+     * from the CLI included.
      */
     public void disconnect() {
         // tryLock() first: an uncontended disconnect must run even when the
@@ -961,6 +1262,11 @@ public class ClaudeSDKClient implements AutoCloseable {
      * <li>Close QueryHandler (which closes transport and shuts down executors)</li>
      * <li>Clear all cached state</li>
      * </ol>
+     *
+     * <p>
+     * As with {@link #disconnect()}, a loop still reading messages ends
+     * without an error, and background work Claude Code is still doing is
+     * stopped; see {@link ClaudeAgentOptions#waitForBackgroundAgents()}.
      */
     @Override
     public void close() {

@@ -168,6 +168,13 @@ public final class ClaudeAgentOptions {
     // no slash-command dispatch
     private final boolean verbatimPrompts;
 
+    // Send tool calls auto mode cannot check to canUseTool instead of
+    // refusing them
+    private final boolean askWhenAutoModeCannotCheck;
+
+    // ClaudeSDKClient.receiveResponse() reads until the CLI reports idle
+    private final boolean waitForBackgroundAgents;
+
     // When true, only use MCP servers passed via mcpServers, ignoring all
     // other MCP configurations the CLI would otherwise load (e.g. project
     // .mcp.json, user/global settings, plugin-provided servers). Maps to the
@@ -202,10 +209,8 @@ public final class ClaudeAgentOptions {
     @Nullable
     private final Object skills;
 
-    // Sandbox configuration for bash command isolation.
-    // Tool-level filesystem and network restrictions are derived from
-    // permission rules (Read/Edit/WebFetch); the sandbox's own network key
-    // configures isolation for sandboxed bash commands.
+    // Sandbox configuration for bash command isolation, merged over the
+    // sandbox block of settings (see Builder.sandbox).
     @Nullable
     private final SandboxSettings sandbox;
 
@@ -296,6 +301,8 @@ public final class ClaudeAgentOptions {
         this.includeHookEvents = builder.includeHookEvents;
         this.forwardSubagentText = builder.forwardSubagentText;
         this.verbatimPrompts = builder.verbatimPrompts;
+        this.askWhenAutoModeCannotCheck = builder.askWhenAutoModeCannotCheck;
+        this.waitForBackgroundAgents = builder.waitForBackgroundAgents;
         this.strictMcpConfig = builder.strictMcpConfig;
         this.agents = ((builder.agents != null) ? Map.copyOf(builder.agents) : null);
         this.settingSources = builder.settingSources;
@@ -376,6 +383,8 @@ public final class ClaudeAgentOptions {
         builder.includeHookEvents = this.includeHookEvents;
         builder.forwardSubagentText = this.forwardSubagentText;
         builder.verbatimPrompts = this.verbatimPrompts;
+        builder.askWhenAutoModeCannotCheck = this.askWhenAutoModeCannotCheck;
+        builder.waitForBackgroundAgents = this.waitForBackgroundAgents;
         builder.strictMcpConfig = this.strictMcpConfig;
         builder.agents = ((this.agents != null) ? new HashMap<>(this.agents) : null);
         builder.settingSources = this.settingSources;
@@ -782,6 +791,72 @@ public final class ClaudeAgentOptions {
     }
 
     /**
+     * Returns whether {@code canUseTool} is asked about tool calls that auto
+     * mode cannot check.
+     *
+     * <p>Where auto mode's safety check isn't available, such as behind a
+     * gateway that drops it, the CLI refuses the calls that need it. When
+     * true, it sends them to {@code canUseTool} instead, with
+     * {@link in.vidyalai.claude.sdk.types.permission.ToolPermissionContext#autoModeUnchecked()}
+     * set.
+     *
+     * <p>Turn this on only if a person answers {@code canUseTool}: a callback
+     * that allows everything would run those calls with no check. Calls stay
+     * refused when the check fails or times out, and under auto mode deny
+     * rules. Has no effect without {@code canUseTool}. Matches the TypeScript
+     * SDK's {@code askWhenAutoModeCannotCheck} and the Python SDK's
+     * {@code ask_when_auto_mode_cannot_check}.
+     *
+     * <p>Requires Claude Code 2.1.339 or later; older versions ignore the
+     * field and keep refusing the calls.
+     *
+     * @return true if such calls go to {@code canUseTool}
+     */
+    public boolean askWhenAutoModeCannotCheck() {
+        return askWhenAutoModeCannotCheck;
+    }
+
+    /**
+     * Returns whether {@link ClaudeSDKClient#receiveResponse()} waits for
+     * background sub-agents.
+     *
+     * <p>By default {@code receiveResponse()} stops at the first
+     * {@code ResultMessage}. A sub-agent Claude started in the background can
+     * still be running then. When it finishes, Claude runs a turn of its own
+     * to handle the result, and that turn's messages wait for the next read.
+     * If the app calls {@code disconnect()} while the sub-agent is still
+     * running, the sub-agent is stopped and its work is lost.
+     *
+     * <p>When true, {@code receiveResponse()} keeps yielding messages,
+     * including those later turns' {@code ResultMessage} objects, until Claude
+     * reports that it is idle. The wait ends early if you send another prompt
+     * after the answer to yours has arrived. It has no time limit while a
+     * background sub-agent or workflow that the SDK saw start is still
+     * running. Anything else that keeps Claude busy between turns ends the
+     * wait once {@code CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS} passes with no new
+     * turn starting: milliseconds, read from {@code env} and then the process
+     * environment, 10 minutes by default, {@code 0} for no limit. That clock
+     * stops while Claude waits for your {@code canUseTool} callback to answer
+     * a permission request.
+     *
+     * <p>This does not wait for a background shell command ({@code Bash} with
+     * {@code run_in_background}): Claude Code does not count one as keeping it
+     * busy. It needs Claude Code 2.1.284 or later, and has no effect if
+     * {@code CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0} or
+     * {@code CLAUDE_CODE_SDK_READS_SESSION_STATE=0} is set;
+     * {@code receiveResponse()} then stops at the first result as before. To
+     * match results to prompts, every prompt is sent with a {@code uuid} (a
+     * non-empty string {@code uuid} you set is kept). {@link ClaudeSDK#query}
+     * ignores this option. The option is read when the session starts.
+     * Mirrors the Python SDK's {@code wait_for_background_agents}.
+     *
+     * @return true if {@code receiveResponse()} reads until Claude is idle
+     */
+    public boolean waitForBackgroundAgents() {
+        return waitForBackgroundAgents;
+    }
+
+    /**
      * Returns whether the CLI should use only MCP servers passed via
      * {@link #mcpServers()}, ignoring all other MCP configurations.
      *
@@ -1048,6 +1123,8 @@ public final class ClaudeAgentOptions {
         private boolean includeHookEvents;
         private boolean forwardSubagentText;
         private boolean verbatimPrompts;
+        private boolean askWhenAutoModeCannotCheck;
+        private boolean waitForBackgroundAgents;
         private boolean strictMcpConfig;
         @Nullable
         private Map<String, AgentDefinition> agents;
@@ -1504,9 +1581,10 @@ public final class ClaudeAgentOptions {
          * inline JSON string.
          *
          * <p>Without {@code sandbox}, the value is passed as-is to the
-         * {@code --settings} CLI flag. When {@code sandbox} is also set, the
-         * settings are merged with the sandbox settings and passed as one JSON
-         * string: an inline string is parsed directly, and a path is read from
+         * {@code --settings} CLI flag (a relative path that begins with
+         * {@code -} is passed as {@code ./<path>}, the same file). When
+         * {@code sandbox} is also set, the settings are merged with the sandbox
+         * settings and passed as one JSON string: an inline string is parsed directly, and a path is read from
          * disk, relative to {@code cwd} when {@code cwd} is set. Settings that
          * cannot be loaded make {@code connect()} throw
          * {@link in.vidyalai.claude.sdk.exceptions.CLIConnectionException}
@@ -1830,6 +1908,80 @@ public final class ClaudeAgentOptions {
         }
 
         /**
+         * Sets whether {@code canUseTool} is asked about tool calls that auto
+         * mode cannot check.
+         *
+         * <p>Where auto mode's safety check isn't available, such as behind a
+         * gateway that drops it, the CLI refuses the calls that need it. When
+         * true, it sends them to {@code canUseTool} instead, with
+         * {@link in.vidyalai.claude.sdk.types.permission.ToolPermissionContext#autoModeUnchecked()}
+         * set.
+         *
+         * <p>Turn this on only if a person answers {@code canUseTool}: a callback
+         * that allows everything would run those calls with no check. Calls stay
+         * refused when the check fails or times out, and under auto mode deny
+         * rules. Has no effect without {@code canUseTool}. Matches the TypeScript
+         * SDK's {@code askWhenAutoModeCannotCheck} and the Python SDK's
+         * {@code ask_when_auto_mode_cannot_check}.
+         *
+         * <p>Requires Claude Code 2.1.339 or later; older versions ignore the
+         * field and keep refusing the calls.
+         *
+         * <p>Sent to the CLI in the {@code initialize} control request, and
+         * only when true.
+         *
+         * @param askWhenAutoModeCannotCheck true to send such calls to
+         *                                   {@code canUseTool}
+         * @return this builder
+         */
+        public Builder askWhenAutoModeCannotCheck(boolean askWhenAutoModeCannotCheck) {
+            this.askWhenAutoModeCannotCheck = askWhenAutoModeCannotCheck;
+            return this;
+        }
+
+        /**
+         * Makes {@link ClaudeSDKClient#receiveResponse()} wait for background
+         * sub-agents.
+         *
+         * <p>By default {@code receiveResponse()} stops at the first
+         * {@code ResultMessage}. A sub-agent Claude started in the background can
+         * still be running then. When it finishes, Claude runs a turn of its own
+         * to handle the result, and that turn's messages wait for the next read.
+         * If the app calls {@code disconnect()} while the sub-agent is still
+         * running, the sub-agent is stopped and its work is lost.
+         *
+         * <p>When true, {@code receiveResponse()} keeps yielding messages,
+         * including those later turns' {@code ResultMessage} objects, until Claude
+         * reports that it is idle. The wait ends early if you send another prompt
+         * after the answer to yours has arrived. It has no time limit while a
+         * background sub-agent or workflow that the SDK saw start is still
+         * running. Anything else that keeps Claude busy between turns ends the
+         * wait once {@code CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS} passes with no new
+         * turn starting: milliseconds, read from {@code env} and then the process
+         * environment, 10 minutes by default, {@code 0} for no limit. That clock
+         * stops while Claude waits for your {@code canUseTool} callback to answer
+         * a permission request.
+         *
+         * <p>This does not wait for a background shell command ({@code Bash} with
+         * {@code run_in_background}): Claude Code does not count one as keeping it
+         * busy. It needs Claude Code 2.1.284 or later, and has no effect if
+         * {@code CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0} or
+         * {@code CLAUDE_CODE_SDK_READS_SESSION_STATE=0} is set;
+         * {@code receiveResponse()} then stops at the first result as before. To
+         * match results to prompts, every prompt is sent with a {@code uuid} (a
+         * non-empty string {@code uuid} you set is kept). {@link ClaudeSDK#query}
+         * ignores this option. The option is read when the session starts.
+         * Mirrors the Python SDK's {@code wait_for_background_agents}.
+         *
+         * @param waitForBackgroundAgents true to read until Claude is idle
+         * @return this builder
+         */
+        public Builder waitForBackgroundAgents(boolean waitForBackgroundAgents) {
+            this.waitForBackgroundAgents = waitForBackgroundAgents;
+            return this;
+        }
+
+        /**
          * Sets whether the CLI should use only MCP servers passed via
          * {@link #mcpServers(Map)}, ignoring project, user, and global MCP
          * configurations.
@@ -1907,12 +2059,32 @@ public final class ClaudeAgentOptions {
         /**
          * Sets the sandbox configuration.
          *
-         * <p>When enabled, commands execute in a sandboxed environment that
-         * restricts filesystem and network access. Tool-level filesystem and
-         * network restrictions are configured via permission rules (Read/Edit
-         * for filesystem, WebFetch for network); the {@code network} setting
-         * here configures the sandbox's own network isolation. See
-         * {@link SandboxSettings}.
+         * <p>When enabled, Bash commands run in a sandbox that limits what
+         * they can read, write and reach; the {@code filesystem},
+         * {@code network} and {@code credentials} components set those limits.
+         * Claude Code's own tools, such as Read, Edit and WebFetch, follow
+         * permission rules instead. See {@link SandboxSettings}.
+         *
+         * <p>When {@code settings} also has a {@code sandbox} block, this
+         * option is merged over it key by key: a component set here replaces
+         * the value from {@code settings}, and components left null keep it.
+         * The lists {@code filesystem.denyRead}, {@code filesystem.denyWrite},
+         * {@code network.deniedDomains}, {@code credentials.files} and
+         * {@code credentials.envVars} are combined instead, and
+         * {@code ripgrep} and {@code network.tlsTerminate} are replaced whole.
+         * Some values from {@code settings} are dropped when this option would
+         * otherwise lose its effect: {@code filesystem.disabled: true}, when
+         * this option sets {@code filesystem} or any {@code credentials.files}
+         * entry but not {@code filesystem.disabled}; and
+         * {@code network.httpProxyPort} or {@code network.socksProxyPort}, when
+         * this option sets {@code network.allowedDomains} (even an empty list),
+         * a non-empty {@code network.deniedDomains} or
+         * {@code network.strictAllowlist(true)}, but not that port.
+         *
+         * <p>With this option set, {@code extraArgs.get("settings")} is used in
+         * place of {@code settings} when {@code settings} is unset, and is never
+         * sent as a second {@code --settings} flag, which would replace the
+         * merged value.
          *
          * @param sandbox the sandbox settings
          * @return this builder

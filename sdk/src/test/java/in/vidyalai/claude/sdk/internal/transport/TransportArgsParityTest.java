@@ -52,18 +52,12 @@ class TransportArgsParityTest {
         }
     }
 
-    private static String valueOf(List<String> cmd, String flag) {
-        int idx = cmd.indexOf(flag);
-        assertThat(idx).as("%s in %s", flag, cmd).isGreaterThanOrEqualTo(0);
-        return cmd.get(idx + 1);
-    }
-
     private static String mcpConfig(Map<String, McpServerConfig> servers) {
-        return valueOf(command(b -> b.mcpServers(servers)), "--mcp-config");
+        return CommandArgs.twoArgumentValue(command(b -> b.mcpServers(servers)), "--mcp-config");
     }
 
     private static String settings(Consumer<ClaudeAgentOptions.Builder> configure) {
-        return valueOf(command(configure), "--settings");
+        return CommandArgs.twoArgumentValue(command(configure), "--settings");
     }
 
     // ---- #1: unset fields are omitted, not sent as null ---------------------
@@ -216,8 +210,10 @@ class TransportArgsParityTest {
         List<String> cmd = command(b -> b.model("").fallbackModel("").maxTurns(0).resume("").sessionId("")
                 .settings("").permissionPromptToolName("").mcpServersJson(""));
 
-        assertThat(cmd).doesNotContain("--model", "--fallback-model", "--max-turns", "--settings",
-                "--permission-prompt-tool", "--mcp-config");
+        for (String flag : List.of("--model", "--fallback-model", "--max-turns", "--permission-prompt-tool")) {
+            assertThat(CommandArgs.flagValues(cmd, flag)).as(flag).isEmpty();
+        }
+        assertThat(cmd).noneMatch(a -> a.startsWith("--settings") || a.startsWith("--mcp-config"));
         assertThat(cmd).noneMatch(a -> a.startsWith("--resume") || a.startsWith("--session-id"));
     }
 
@@ -225,8 +221,8 @@ class TransportArgsParityTest {
     void flagsPythonTestsForNoneAreStillSent() {
         List<String> cmd = command(b -> b.maxBudgetUsd(0.0).settingSources(List.of()).maxTurns(-1));
 
-        assertThat(valueOf(cmd, "--max-budget-usd")).isEqualTo("0.0");
-        assertThat(valueOf(cmd, "--max-turns")).isEqualTo("-1");
+        assertThat(CommandArgs.flagValue(cmd, "--max-budget-usd")).isEqualTo("0.0");
+        assertThat(CommandArgs.flagValue(cmd, "--max-turns")).isEqualTo("-1");
         assertThat(cmd).contains("--setting-sources=");
     }
 
@@ -235,12 +231,12 @@ class TransportArgsParityTest {
         List<String> cmd = command(b -> b.model("m").fallbackModel("f").maxTurns(3).resume("r").sessionId("s")
                 .settings("{}").permissionPromptToolName("p").mcpServersJson("{\"mcpServers\":{}}"));
 
-        assertThat(valueOf(cmd, "--model")).isEqualTo("m");
-        assertThat(valueOf(cmd, "--fallback-model")).isEqualTo("f");
-        assertThat(valueOf(cmd, "--max-turns")).isEqualTo("3");
-        assertThat(valueOf(cmd, "--settings")).isEqualTo("{}");
-        assertThat(valueOf(cmd, "--permission-prompt-tool")).isEqualTo("p");
-        assertThat(valueOf(cmd, "--mcp-config")).isEqualTo("{\"mcpServers\":{}}");
+        assertThat(CommandArgs.flagValue(cmd, "--model")).isEqualTo("m");
+        assertThat(CommandArgs.flagValue(cmd, "--fallback-model")).isEqualTo("f");
+        assertThat(CommandArgs.flagValue(cmd, "--max-turns")).isEqualTo("3");
+        assertThat(CommandArgs.twoArgumentValue(cmd, "--settings")).isEqualTo("{}");
+        assertThat(CommandArgs.flagValue(cmd, "--permission-prompt-tool")).isEqualTo("p");
+        assertThat(CommandArgs.twoArgumentValue(cmd, "--mcp-config")).isEqualTo("{\"mcpServers\":{}}");
         assertThat(cmd).contains("--resume=r", "--session-id=s");
     }
 
@@ -330,8 +326,8 @@ class TransportArgsParityTest {
 
     @Test
     void zeroThinkingBudgetIsSent() {
-        // Python: cmd.extend(["--max-thinking-tokens", str(t["budget_tokens"])])
-        assertThat(valueOf(command(b -> b.thinking(new ThinkingConfigEnabled(0))), "--max-thinking-tokens"))
+        // Python: _flag_with_value("--max-thinking-tokens", str(t["budget_tokens"]))
+        assertThat(CommandArgs.flagValue(command(b -> b.thinking(new ThinkingConfigEnabled(0))), "--max-thinking-tokens"))
                 .isEqualTo("0");
         assertThatThrownBy(() -> new ThinkingConfigEnabled(-1)).isInstanceOf(IllegalArgumentException.class);
     }

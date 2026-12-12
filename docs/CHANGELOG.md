@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.9] - 2026-12-12
+
+Synced on 2026-12-12 with Python SDK v0.2.192 (commit `fbab8c5`), from v0.2.183 plus #1502. The bundled-CLI bumps in between (2.1.327 → 2.1.346) do not apply to this SDK.
+
+### Breaking
+- **Option values go to the CLI as one `--flag=value` argument** (Python SDK #1501). A value that begins with dashes, such as a system prompt, model name or directory, could be read as a flag of its own. Every command line changes shape, so a `cliPath` wrapper that parses `--flag value` pairs itself must accept `--flag=value`. `--settings` stays two arguments (a dash-leading path gets a `./` prefix), as do the `--mcp-config` JSON and `extraArgs` values that don't begin with a dash. A null `SystemPromptCustom.prompt`, `SystemPromptFile.path` or plugin path now throws `CLIConnectionException` naming the flag.
+- **The `sandbox` option is merged into the `sandbox` block of `settings` instead of replacing it** (#1500). Keys only `settings` set, such as `filesystem.denyRead` or `credentials`, used to be dropped silently. Now a key the option sets wins, keys it leaves out keep the `settings` value, and `filesystem.denyRead`, `filesystem.denyWrite`, `network.deniedDomains`, `credentials.files` and `credentials.envVars` are combined. `ripgrep` and `network.tlsTerminate` are replaced whole. `filesystem.disabled: true` and the proxy ports from `settings` are dropped when they would undo the option. With `sandbox` set, `extraArgs` `"settings"` is used when `settings` is null, and is never sent as a second `--settings` flag, which used to replace the merged value.
+
+### Added
+- **`ClaudeAgentOptions.waitForBackgroundAgents(boolean)`** (#1620). `ClaudeSDKClient.receiveResponse()` keeps reading past a `ResultMessage` while Claude Code reports it is busy, for example while a background sub-agent runs, and yields the turns it runs when that work finishes, until the CLI is idle. Every prompt is then sent with a `uuid` so results can be matched to prompts. `ClaudeSDK.query()` ignores the option.
+- **`ClaudeAgentOptions.askWhenAutoModeCannotCheck(boolean)`** and **`ToolPermissionContext.autoModeUnchecked()`** (#1626). When auto mode's safety check isn't available, the CLI sends the calls it would refuse to `canUseTool` instead. Needs Claude Code 2.1.339 or later.
+- **Sandbox settings** (#1500): `SandboxSettings` gains `failIfUnavailable`, `filesystem`, `credentials`, `enableWeakerNetworkIsolation`, `allowAppleEvents` and `ripgrep`. `SandboxNetworkConfig` gains `strictAllowlist` and `tlsTerminate`. There are new types `SandboxFilesystemConfig`, `SandboxCredentialsConfig`, `SandboxCredentialFileEntry`, `SandboxCredentialEnvVarEntry`, `SandboxAwsPair`, `SandboxSigv4Config`, `SandboxRipgrepConfig` and `SandboxTlsTerminateConfig`, with enums for their fixed values. Both records get a `builder()`. Every existing constructor still works.
+- **A warning when `close()` has to stop a running CLI** (#1620). If Claude Code is still running after the grace period once its stdin is closed, the SDK logs that unfinished work, such as a reply or a background sub-agent, was lost before it terminates the process.
+
+### Fixed
+- **A deny with a blank message is sent as `Permission to use <tool> has been denied.`** (#1504). The CLI put the empty message in an error tool result, which the Messages API refuses, and the bad result stayed in the conversation.
+- **Session lookups no longer act on another project's directory for paths over 200 characters** (#1503). The hash-mismatch fallback took any directory with the same 200-character prefix, so `listSessions`, `getSessionInfo`, `getSessionMessages`, rename, tag, fork and delete could reach a sibling project. A prefix match is now used only when one of its sessions records this path (the last `relocated` stamp, else the first top-level `cwd`). The worktree scan in `listSessions` resolves each worktree the same way, so whatever it lists can also be read, renamed and deleted.
+- **`continueConversation` with a `sessionStore` that has nothing to continue starts a fresh session** (#1388). The CLI still got `--continue` and continued the newest local transcript for the cwd, which could belong to another store.
+- **Resuming from a `SessionStore` keeps the OS credential-store login** (#1621). The SDK sets `CLAUDE_SECURESTORAGE_CONFIG_DIR` to the caller's config dir (`""` for the default), unless the caller set it.
+- **A resumed deferred tool call reaches the app's hooks and `canUseTool`** (#1602, the SDK half). When a prompt stream ends without a prompt and the CLI reports a run under way, stdin now stays open until that run ends. The `--await-initialize` flag that Python adds for its bundled CLI is not added automatically; on Claude Code 2.1.261 or later, pass `extraArgs` `"await-initialize"` with a null value.
+- **`disconnect()` called from inside a `receiveResponse()` loop** (#1635) ends the loop with no error. Java already behaved this way; the new tests pin it, with and without `waitForBackgroundAgents`.
+
+### Changed
+- **`IncludePartialMessagesExample` uses `claude-sonnet-5-5` and adaptive thinking** (`ThinkingConfigAdaptive(ThinkingDisplay.SUMMARIZED)`), following the Python SDK's e2e test (#1453). With the new model, a fixed thinking budget streamed no thinking at all. `MultiTurnConversation` switches to `claude-sonnet-5-5` as well.
+
 ## [0.2.8] - 2026-11-17
 
 Synced on 2026-11-17 with Python SDK v0.2.183 plus #1502 (commit `8ed58af`), from v0.2.182. v0.2.183 itself only bumps the bundled CLI (2.1.326), which does not apply to this SDK.

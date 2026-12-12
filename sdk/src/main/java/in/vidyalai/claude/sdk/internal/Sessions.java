@@ -2,6 +2,7 @@ package in.vidyalai.claude.sdk.internal;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
@@ -191,10 +192,13 @@ public class Sessions {
      * Finds the project directory for a given (canonical) path.
      *
      * <p>Mirrors Python's {@code _find_project_dir}: the exact sanitized name
-     * when it is a directory. Only for paths whose sanitized form exceeds
-     * {@value #MAX_SANITIZED_LENGTH} chars (where the CLI's hash suffix may
-     * differ from ours) does it fall back to the first directory named
-     * {@code sanitized[:200] + "-"}.
+     * when it is a directory. Tolerates hash mismatches for long paths (over
+     * {@value #MAX_SANITIZED_LENGTH} sanitized chars): older CLI builds used
+     * Bun.hash for the directory suffix where this SDK uses simpleHash. When
+     * the exact match doesn't exist, this falls back to directories with the
+     * same 200-char prefix. Two long paths can share that prefix, so a
+     * candidate is returned only if its sessions record this path (see
+     * {@link #dirBelongsToProject}).
      */
     static @Nullable Path findProjectDir(String path) {
         Path exact = getProjectDir(path);
@@ -209,21 +213,118 @@ public class Sessions {
             return null;
         }
 
-        String prefix = sanitized.substring(0, MAX_SANITIZED_LENGTH) + "-";
+        String prefix = normcase(sanitized.substring(0, MAX_SANITIZED_LENGTH) + "-");
+        List<Path> candidates;
         try (Stream<Path> children = Files.list(getProjectsDir())) {
-            return children
-                    .filter(Files::isDirectory)
-                    .filter(p -> p.getFileName().toString().startsWith(prefix))
-                    .findFirst()
-                    .orElse(null);
+            candidates = children
+                    .filter(p -> normcase(p.getFileName().toString()).startsWith(prefix))
+                    .sorted()
+                    .toList();
         } catch (IOException | UncheckedIOException e) {
             return null;
         }
+        for (Path candidate : candidates) {
+            if (dirBelongsToProject(candidate, path)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Whether any session in {@code projectDir} was stored under
+     * {@code projectPath}. Mirrors Python's {@code _dir_belongs_to_project}.
+     *
+     * <p>Paths are compared in their full sanitized form, as the TypeScript
+     * SDK does. A directory with no recorded path does not match.
+     */
+    static boolean dirBelongsToProject(Path projectDir, String projectPath) {
+        String wanted = normcase(fullSanitize(projectPath));
+        List<Path> files;
+        try (Stream<Path> children = Files.list(projectDir)) {
+            files = children
+                    .filter(p -> p.getFileName().toString().endsWith(".jsonl") && Files.isRegularFile(p))
+                    .toList();
+        } catch (IOException | UncheckedIOException e) {
+            return false;
+        }
+        for (Path file : files) {
+            String cwd = readSessionProjectPath(file);
+            if (cwd == null || cwd.isEmpty()) {
+                continue;
+            }
+            if (normcase(fullSanitize(nfc(cwd))).equals(wanted)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Returns the project path a session file was stored under, if recorded.
+     * Mirrors Python's {@code _read_session_project_path}.
+     *
+     * <p>That is the last {@code relocated} stamp (the CLI's {@code /cd}
+     * keeps the original cwd on earlier entries), else the first entry's
+     * {@code cwd}. Lines are parsed and only top-level fields count, because
+     * tool inputs and results are nested objects that can carry the same keys
+     * earlier in the line.
+     */
+    static @Nullable String readSessionProjectPath(Path file) {
+        LiteSessionFile lite = readSessionLite(file);
+        if (lite == null) {
+            return null;
+        }
+        String[] tailLines = lite.tail().split("\n", -1);
+        for (int i = tailLines.length - 1; i >= 0; i--) {
+            String line = tailLines[i];
+            if (line.contains("\"relocatedCwd\"")) {
+                Map<String, Object> entry = parseEntry(line);
+                if ("relocated".equals(entry.get("type")) && entry.get("relocatedCwd") instanceof String cwd) {
+                    return cwd;
+                }
+            }
+        }
+        // Line by line rather than from lite.head: a long first prompt can push
+        // the first complete entry with a cwd past the head window.
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(Files.newInputStream(file), newLenientDecoder()))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.contains("\"cwd\"") && parseEntry(line).get("cwd") instanceof String cwd) {
+                    return cwd;
+                }
+            }
+        } catch (IOException | UncheckedIOException e) {
+            // Unreadable: no recorded path.
+        }
+        return null;
+    }
+
+    /** Parses one transcript line, or returns an empty map if it is not a JSON object. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> parseEntry(String line) {
+        try {
+            Object parsed = STRICT_READER.readValue(line);
+            return (parsed instanceof Map<?, ?> map) ? (Map<String, Object>) map : Map.of();
+        } catch (IOException | RuntimeException | StackOverflowError e) {
+            return Map.of();
+        }
+    }
+
+    /** {@code os.path.normcase}: case-folded on Windows, unchanged elsewhere. */
+    private static String normcase(String s) {
+        return isWindows() ? s.toLowerCase(Locale.ROOT) : s;
     }
 
     // -------------------------------------------------------------------------
     // Path sanitization
     // -------------------------------------------------------------------------
+
+    /** The sanitized form of a path, before any truncation. */
+    static String fullSanitize(String name) {
+        return SANITIZE_RE.matcher(name).replaceAll("-");
+    }
 
     /**
      * Sanitizes a file-system path for use as a directory name.
@@ -231,7 +332,7 @@ public class Sessions {
      * {@value #MAX_SANITIZED_LENGTH} characters appending a hash suffix if needed.
      */
     static String sanitizePath(String name) {
-        String sanitized = SANITIZE_RE.matcher(name).replaceAll("-");
+        String sanitized = fullSanitize(name);
         if (sanitized.length() <= MAX_SANITIZED_LENGTH) {
             return sanitized;
         }
@@ -775,12 +876,11 @@ public class Sessions {
      * worktrees. Mirrors Python's {@code _list_sessions_for_project}.
      *
      * <p>With at most one worktree (or worktree scanning off, or no git), only
-     * the directory's own project dir is read. Otherwise every project dir
-     * whose name is exactly a worktree's sanitized path is read (prefix
-     * matching only for truncated paths over {@value #MAX_SANITIZED_LENGTH}
-     * chars, which carry a hash suffix), plus the directory's own project dir
-     * so a subdirectory such as {@code /repo/packages/app} is still covered.
-     * Names compare case-insensitively on Windows.
+     * the directory's own project dir is read. Otherwise the directory's own
+     * project dir (so a subdirectory such as {@code /repo/packages/app} is
+     * still covered) and each worktree's are read, each resolved through
+     * {@link #findProjectDir}, so every session listed can also be read,
+     * renamed and deleted. Names compare case-insensitively on Windows.
      */
     private static List<SDKSessionInfo> listSessionsForProject(
             String directory, @Nullable Integer limit, int offset, boolean includeWorktrees) {
@@ -798,61 +898,21 @@ public class Sessions {
             return applySortLimitOffset(readSessionsFromDir(projectDir, canonicalDir), limit, offset);
         }
 
-        // Worktree-aware scanning: find all project dirs matching any worktree.
-        boolean caseInsensitive = isWindows();
-
-        // Sort worktree paths by sanitized prefix length (longest first) so
-        // more specific matches take priority over shorter ones.
-        List<Map.Entry<String, String>> indexed = new ArrayList<>();
-        for (String wt : worktreePaths) {
-            String sanitized = sanitizePath(wt);
-            String prefix = caseInsensitive ? sanitized.toLowerCase(Locale.ROOT) : sanitized;
-            indexed.add(Map.entry(wt, prefix));
-        }
-        indexed.sort(Comparator.comparingInt((Map.Entry<String, String> e) -> e.getValue().length()).reversed());
-
-        List<Path> allDirents;
-        try (Stream<Path> dirs = Files.list(getProjectsDir())) {
-            allDirents = dirs.filter(Files::isDirectory).toList();
-        } catch (IOException | UncheckedIOException e) {
-            // Fall back to the single project dir.
-            Path projectDir = findProjectDir(canonicalDir);
-            if (projectDir == null) {
-                return new ArrayList<>();
-            }
-            return applySortLimitOffset(readSessionsFromDir(projectDir, canonicalDir), limit, offset);
-        }
-
+        // The user's actual directory first (handles subdirectories like
+        // /repo/packages/my-app), then each worktree, resolved the same way as
+        // getSessionInfo and the mutation helpers resolve them.
         List<SDKSessionInfo> allSessions = new ArrayList<>();
         Set<String> seenDirs = new HashSet<>();
-
-        // Always include the user's actual directory (handles subdirectories
-        // like /repo/packages/my-app that won't match worktree root prefixes).
-        Path canonicalProjectDir = findProjectDir(canonicalDir);
-        if (canonicalProjectDir != null) {
-            String dirBase = canonicalProjectDir.getFileName().toString();
-            seenDirs.add(caseInsensitive ? dirBase.toLowerCase(Locale.ROOT) : dirBase);
-            allSessions.addAll(readSessionsFromDir(canonicalProjectDir, canonicalDir));
-        }
-
-        for (Path entry : allDirents) {
-            String name = entry.getFileName().toString();
-            String dirName = caseInsensitive ? name.toLowerCase(Locale.ROOT) : name;
-            if (seenDirs.contains(dirName)) {
+        List<String> paths = new ArrayList<>();
+        paths.add(canonicalDir);
+        paths.addAll(worktreePaths);
+        for (String path : paths) {
+            Path projectDir = findProjectDir(path);
+            if (projectDir == null) {
                 continue;
             }
-            for (Map.Entry<String, String> wt : indexed) {
-                String prefix = wt.getValue();
-                // Only use startsWith for truncated paths (> MAX_SANITIZED_LENGTH)
-                // where a hash suffix follows. For short paths, require an exact
-                // match so /root/project does not match /root/project-foo.
-                boolean isMatch = dirName.equals(prefix)
-                        || (prefix.length() >= MAX_SANITIZED_LENGTH && dirName.startsWith(prefix + "-"));
-                if (isMatch) {
-                    seenDirs.add(dirName);
-                    allSessions.addAll(readSessionsFromDir(entry, wt.getKey()));
-                    break;
-                }
+            if (seenDirs.add(normcase(projectDir.getFileName().toString()))) {
+                allSessions.addAll(readSessionsFromDir(projectDir, path));
             }
         }
 

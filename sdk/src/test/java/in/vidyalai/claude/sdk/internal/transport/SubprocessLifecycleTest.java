@@ -15,6 +15,10 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -335,6 +339,117 @@ class SubprocessLifecycleTest {
         // The CLI is gone, so the blocked write fails rather than hanging.
         assertThatThrownBy(() -> writer.get(10, TimeUnit.SECONDS))
                 .hasCauseInstanceOf(CLIConnectionException.class);
+    }
+
+
+    // ---- the warning when close() has to stop a running CLI ------------------
+
+    /** Runs {@code action} and returns the WARNING-or-worse records the transport logged. */
+    private static List<LogRecord> warningsDuring(ThrowingRunnable action) throws Exception {
+        List<LogRecord> records = new CopyOnWriteArrayList<>();
+        Handler capture = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                if (record.getLevel().intValue() >= Level.WARNING.intValue()) {
+                    records.add(record);
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        Logger logger = Logger.getLogger(SubprocessCLITransport.class.getName());
+        logger.addHandler(capture);
+        try {
+            action.run();
+        } finally {
+            logger.removeHandler(capture);
+        }
+        return records;
+    }
+
+    @FunctionalInterface
+    private interface ThrowingRunnable {
+        void run() throws Exception;
+    }
+
+    @Test
+    @Timeout(value = 30, unit = TimeUnit.SECONDS)
+    void warnsOnceWhenItHasToStopARunningCli() throws Exception {
+        // A CLI still running after the grace period is about to lose its
+        // work, and nothing else reports that (the exit status is never read).
+        Path pidFile = tmp.resolve("cli.pid");
+        Path cli = script("claude", "echo $$ > '" + pidFile + "'\ntrap '' TERM\n"
+                + "printf '{\"type\":\"init\"}\\n'\nwhile :; do sleep 0.05; done");
+        SubprocessCLITransport transport = new SubprocessCLITransport(
+                ClaudeAgentOptions.builder().cliPath(cli).build());
+        transport.closeStepTimeoutMillis = 300;
+        transport.connect();
+        Iterator<Map<String, Object>> messages = transport.readMessages();
+        assertThat(messages.next()).containsEntry("type", "init");
+        long pid = Long.parseLong(Files.readString(pidFile).trim());
+
+        List<LogRecord> warnings = warningsDuring(transport::close);
+
+        assertThat(warnings).hasSize(1);
+        assertThat(warnings.get(0).getMessage()).isEqualTo(
+                "Claude Code (pid " + pid + ") was still running 0.3 seconds after its input was "
+                        + "closed, so the SDK stopped it. Any unfinished work was lost, such as a "
+                        + "reply in progress, a sub-agent or a background shell command. To let "
+                        + "background sub-agents finish, read ClaudeSDK.query() to the end, or set "
+                        + "ClaudeAgentOptions.waitForBackgroundAgents(true) and read "
+                        + "ClaudeSDKClient.receiveResponse() to the end before disconnecting.");
+        assertThat(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false)).isFalse();
+    }
+
+    @Test
+    void warningNamesTheGracePeriodInWholeSeconds() {
+        assertThat(SubprocessCLITransport.stoppedRunningCliWarning(4242, 5000))
+                .startsWith("Claude Code (pid 4242) was still running 5 seconds after its input was closed");
+    }
+
+    @Test
+    @Timeout(value = 30, unit = TimeUnit.SECONDS)
+    void noWarningWhenTheCliExitsOnItsOwn() throws Exception {
+        Path cli = script("claude", "printf '{\"type\":\"init\"}\\n'\ncat >/dev/null\nexit 0");
+        SubprocessCLITransport transport = new SubprocessCLITransport(
+                ClaudeAgentOptions.builder().cliPath(cli).build());
+        transport.connect();
+        Iterator<Map<String, Object>> messages = transport.readMessages();
+        assertThat(messages.next()).containsEntry("type", "init");
+
+        assertThat(warningsDuring(transport::close)).isEmpty();
+    }
+
+    @Test
+    @Timeout(value = 30, unit = TimeUnit.SECONDS)
+    void noStopWarningWhenTheCliExitedButAPipeIsStillOpen() throws Exception {
+        // A grandchild holding stdout open does not keep the CLI "running":
+        // the wait is on the process, not the pipe.
+        Path pidFile = tmp.resolve("grandchild.pid");
+        Path cli = script("claude",
+                "sleep 30 &\necho $! > '" + pidFile + "'\nprintf '{\"type\":\"init\"}\\n'\ncat >/dev/null\nexit 0");
+        SubprocessCLITransport transport = new SubprocessCLITransport(
+                ClaudeAgentOptions.builder().cliPath(cli).build());
+        try {
+            transport.connect();
+            Iterator<Map<String, Object>> messages = transport.readMessages();
+            assertThat(messages.next()).containsEntry("type", "init");
+
+            List<LogRecord> warnings = warningsDuring(transport::close);
+
+            assertThat(warnings).noneMatch(r -> r.getMessage().contains("was still running"));
+        } finally {
+            if (Files.exists(pidFile)) {
+                ProcessHandle.of(Long.parseLong(Files.readString(pidFile).trim()))
+                        .ifPresent(ProcessHandle::destroyForcibly);
+            }
+        }
     }
 
 }

@@ -48,6 +48,8 @@ class ClaudeAgentOptionsTest {
         assertThat(options.includePartialMessages()).isFalse();
         assertThat(options.includeHookEvents()).isFalse();
         assertThat(options.forwardSubagentText()).isFalse();
+        assertThat(options.askWhenAutoModeCannotCheck()).isFalse();
+        assertThat(options.waitForBackgroundAgents()).isFalse();
         assertThat(options.strictMcpConfig()).isFalse();
         assertThat(options.enableFileCheckpointing()).isFalse();
     }
@@ -84,6 +86,31 @@ class ClaudeAgentOptionsTest {
         assertThat(options.toBuilder().build().forwardSubagentText()).isTrue();
         assertThat(options.toBuilder().forwardSubagentText(false).build().forwardSubagentText())
                 .isFalse();
+    }
+
+    @Test
+    void builder_askWhenAutoModeCannotCheck() {
+        ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+                .askWhenAutoModeCannotCheck(true)
+                .build();
+
+        assertThat(options.askWhenAutoModeCannotCheck()).isTrue();
+        assertThat(options.toBuilder().build().askWhenAutoModeCannotCheck()).isTrue();
+        assertThat(options.toBuilder().askWhenAutoModeCannotCheck(false).build().askWhenAutoModeCannotCheck())
+                .isFalse();
+    }
+
+    @Test
+    void builder_waitForBackgroundAgents() {
+        ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+                .waitForBackgroundAgents(true)
+                .build();
+
+        assertThat(options.waitForBackgroundAgents()).isTrue();
+        // toBuilder round-trips it: the materialized-resume path rebuilds
+        // options through it.
+        assertThat(options.toBuilder().build().waitForBackgroundAgents()).isTrue();
+        assertThat(options.toBuilder().waitForBackgroundAgents(false).build().waitForBackgroundAgents()).isFalse();
     }
 
     @SuppressWarnings("deprecation")

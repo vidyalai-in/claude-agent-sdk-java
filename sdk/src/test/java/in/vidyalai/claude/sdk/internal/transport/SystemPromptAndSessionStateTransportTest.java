@@ -42,8 +42,9 @@ class SystemPromptAndSessionStateTransportTest {
                 .cliPath(Path.of("/usr/bin/claude"))
                 .build());
 
-        assertThat(cmd.get(cmd.indexOf("--system-prompt") + 1)).isEqualTo(prompt);
-        assertThat(cmd).doesNotContain("--append-system-prompt", "--system-prompt-snapshot");
+        assertThat(CommandArgs.flagValue(cmd, "--system-prompt")).isEqualTo(prompt);
+        assertThat(CommandArgs.flagValues(cmd, "--append-system-prompt")).isEmpty();
+        assertThat(cmd).noneMatch(arg -> arg.startsWith("--system-prompt-snapshot"));
     }
 
     // --- CLAUDE_CODE_SDK_READS_SESSION_STATE ---------------------------------

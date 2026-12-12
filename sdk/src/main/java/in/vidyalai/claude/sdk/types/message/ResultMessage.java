@@ -67,7 +67,9 @@ import com.fasterxml.jackson.annotation.JsonProperty;
  *                          it). On an injected turn, the last user message
  *                          taken in while it was running. Covers only messages
  *                          sent as maps with a top-level {@code uuid} string;
- *                          prompts passed as a plain string have none. Use a
+ *                          prompts passed as a plain string have none, unless
+ *                          {@link in.vidyalai.claude.sdk.ClaudeAgentOptions#waitForBackgroundAgents()}
+ *                          is on. Use a
  *                          new uuid for every message, as the CLI can skip one
  *                          whose uuid it has already seen. Null when the turn
  *                          took in no such message, or on older CLIs. Set on

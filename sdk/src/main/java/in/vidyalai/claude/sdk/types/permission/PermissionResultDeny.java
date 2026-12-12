@@ -6,7 +6,10 @@ import java.util.Map;
 /**
  * Permission result indicating the tool should be denied.
  *
- * @param message   the reason for denial
+ * @param message   why the call was denied. If blank (null, empty or only
+ *                  whitespace), the SDK sends a sentence naming the tool
+ *                  instead: Claude Code can put this message in an error
+ *                  tool result, and the API refuses one with empty content.
  * @param interrupt whether to interrupt the current operation
  */
 public record PermissionResultDeny(
@@ -28,7 +31,8 @@ public record PermissionResultDeny(
     }
 
     /**
-     * Creates a deny result with a default message.
+     * Creates a deny result with an empty message, for which the SDK sends
+     * {@code Permission to use <tool> has been denied.}
      */
     public PermissionResultDeny() {
         this("", false);

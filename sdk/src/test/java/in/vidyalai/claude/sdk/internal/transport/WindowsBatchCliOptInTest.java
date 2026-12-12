@@ -263,8 +263,10 @@ class WindowsBatchCliOptInTest {
     @Nested
     class ArgvMetacharacterSweep {
 
+        // buildCommand attaches option values ("--flag=value"), so that is the
+        // form the sweep sees for nearly every option.
         private List<String> argv(String value) {
-            return List.of(BATCH_CLI, "--output-format", "stream-json", "--resume", value);
+            return List.of(BATCH_CLI, "--output-format", "stream-json", "--resume=" + value);
         }
 
         @SuppressWarnings("null")
@@ -295,6 +297,39 @@ class WindowsBatchCliOptInTest {
                         .hasMessageContaining("cmd.exe metacharacters")
                         // The offending option is named, not just an index.
                         .hasMessageContaining("--resume");
+            } finally {
+                transport.close();
+            }
+        }
+
+        @Test
+        void aTwoArgumentOptionIsNamedByThePrecedingFlag() {
+            // --settings keeps its value as a separate argument.
+            pretendWindows();
+            hardenedJvm();
+            SubprocessCLITransport transport = transportWith(true, BATCH_CLI);
+            try {
+                assertThatThrownBy(() -> transport.rejectCmdMetacharactersInArgv(BATCH_CLI,
+                        List.of(BATCH_CLI, "--settings", "{\"a\":\"%FOO%\"}")))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("the value of --settings");
+            } finally {
+                transport.close();
+            }
+        }
+
+        @Test
+        void anAttachedValueIsNamedByItsOwnFlag() {
+            // The flag comes from the argument itself, not the one before it.
+            pretendWindows();
+            hardenedJvm();
+            SubprocessCLITransport transport = transportWith(true, BATCH_CLI);
+            try {
+                assertThatThrownBy(() -> transport.rejectCmdMetacharactersInArgv(BATCH_CLI,
+                        List.of(BATCH_CLI, "--verbose", "--model=a&b")))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("the value of --model")
+                        .hasMessageNotContaining("--verbose");
             } finally {
                 transport.close();
             }

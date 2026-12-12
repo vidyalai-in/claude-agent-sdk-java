@@ -318,8 +318,10 @@ public final class ClaudeSDK {
                     extractSystemPromptSnapshot(effectiveOptions),
                     effectiveOptions.skills(),
                     effectiveOptions.forwardSubagentText(),
+                    effectiveOptions.askWhenAutoModeCannotCheck(),
                     effectiveOptions.verbatimPrompts(),
                     QueryHandler.runEndCeilingMs(effectiveOptions.env()),
+                    false, // query() ignores waitForBackgroundAgents
                     initializeTimeout,
                     effectiveOptions.maxMsgQSize());
 

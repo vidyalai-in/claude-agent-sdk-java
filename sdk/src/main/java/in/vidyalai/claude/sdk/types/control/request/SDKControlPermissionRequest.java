@@ -24,6 +24,12 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
  * {@code behavior} or {@code mode}) is left out, and the others are kept, so
  * one unfamiliar suggestion never fails the request or keeps the
  * {@code canUseTool} callback from running.
+ *
+ * <p>
+ * {@code autoModeUnchecked} is {@code true} only for a JSON {@code true}; any
+ * other value (a string {@code "true"} included) reads as {@code null}, so the
+ * callback's {@link in.vidyalai.claude.sdk.types.permission.ToolPermissionContext#autoModeUnchecked()}
+ * is set only when the CLI really said so.
  */
 @JsonTypeName("can_use_tool")
 public record SDKControlPermissionRequest(
@@ -37,7 +43,9 @@ public record SDKControlPermissionRequest(
         @JsonProperty("decision_reason") @Nullable String decisionReason,
         @JsonProperty("title") @Nullable String title,
         @JsonProperty("display_name") @Nullable String displayName,
-        @JsonProperty("description") @Nullable String description) implements SDKControlRequestData {
+        @JsonProperty("description") @Nullable String description,
+        @JsonProperty("auto_mode_unchecked") @JsonDeserialize(using = StrictBooleanDeserializer.class)
+        @Nullable Boolean autoModeUnchecked) implements SDKControlRequestData {
 
     /**
      * Backwards-compatible constructor without the enrichment fields.
@@ -50,7 +58,25 @@ public record SDKControlPermissionRequest(
             @Nullable String toolUseId,
             @Nullable String agentId) {
         this(toolName, input, permissionSuggestions, blockedPath, toolUseId, agentId,
-                null, null, null, null);
+                null, null, null, null, null);
+    }
+
+    /**
+     * Backwards-compatible constructor without {@code autoModeUnchecked}.
+     */
+    public SDKControlPermissionRequest(
+            String toolName,
+            Map<String, Object> input,
+            @Nullable List<PermissionUpdate> permissionSuggestions,
+            @Nullable String blockedPath,
+            @Nullable String toolUseId,
+            @Nullable String agentId,
+            @Nullable String decisionReason,
+            @Nullable String title,
+            @Nullable String displayName,
+            @Nullable String description) {
+        this(toolName, input, permissionSuggestions, blockedPath, toolUseId, agentId,
+                decisionReason, title, displayName, description, null);
     }
 
     @Override

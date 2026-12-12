@@ -34,6 +34,13 @@ import org.jspecify.annotations.Nullable;
  * @param displayName    short noun phrase for the tool action (e.g. "Read
  *                       file"), suitable for button labels or compact UI.
  * @param description    human-readable subtitle for the permission UI.
+ * @param autoModeUnchecked auto mode's safety check did not run for this
+ *                       call. Show it to a person. {@code decisionReason} has
+ *                       the sentence to show. It can be the tool's own reason
+ *                       for asking, so also say that nothing checked the call.
+ *                       An allow covers this call only, so the CLI drops any
+ *                       {@code updatedPermissions} returned with it. See
+ *                       {@link in.vidyalai.claude.sdk.ClaudeAgentOptions#askWhenAutoModeCannotCheck()}.
  */
 public record ToolPermissionContext(
         @Nullable Object signal,
@@ -44,13 +51,14 @@ public record ToolPermissionContext(
         @Nullable String decisionReason,
         @Nullable String title,
         @Nullable String displayName,
-        @Nullable String description) {
+        @Nullable String description,
+        boolean autoModeUnchecked) {
 
     /**
      * Creates a context with no signal and empty suggestions.
      */
     public ToolPermissionContext() {
-        this(null, List.of(), null, null, null, null, null, null, null);
+        this(null, List.of(), null, null, null, null, null, null, null, false);
     }
 
     /**
@@ -59,7 +67,7 @@ public record ToolPermissionContext(
      * @param suggestions the permission suggestions
      */
     public ToolPermissionContext(List<PermissionUpdate> suggestions) {
-        this(null, suggestions, null, null, null, null, null, null, null);
+        this(null, suggestions, null, null, null, null, null, null, null, false);
     }
 
     /**
@@ -69,7 +77,7 @@ public record ToolPermissionContext(
      * @param suggestions the permission suggestions
      */
     public ToolPermissionContext(@Nullable Object signal, List<PermissionUpdate> suggestions) {
-        this(signal, suggestions, null, null, null, null, null, null, null);
+        this(signal, suggestions, null, null, null, null, null, null, null, false);
     }
 
     /**
@@ -81,7 +89,25 @@ public record ToolPermissionContext(
             List<PermissionUpdate> suggestions,
             @Nullable String toolUseId,
             @Nullable String agentId) {
-        this(signal, suggestions, toolUseId, agentId, null, null, null, null, null);
+        this(signal, suggestions, toolUseId, agentId, null, null, null, null, null, false);
+    }
+
+    /**
+     * Creates a context without {@code autoModeUnchecked} (backwards
+     * compatible with callers written before it existed); it is false.
+     */
+    public ToolPermissionContext(
+            @Nullable Object signal,
+            List<PermissionUpdate> suggestions,
+            @Nullable String toolUseId,
+            @Nullable String agentId,
+            @Nullable String blockedPath,
+            @Nullable String decisionReason,
+            @Nullable String title,
+            @Nullable String displayName,
+            @Nullable String description) {
+        this(signal, suggestions, toolUseId, agentId, blockedPath, decisionReason, title, displayName,
+                description, false);
     }
 
 }

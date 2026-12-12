@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -29,12 +30,14 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.UnaryOperator;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import org.jspecify.annotations.Nullable;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.InjectableValues;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -385,6 +388,20 @@ public class QueryHandler implements AutoCloseable {
      */
     private final boolean forwardSubagentText;
     /**
+     * Whether to ask the CLI, via initialize, to send tool calls that auto
+     * mode cannot check to {@code canUseTool} instead of refusing them. Only
+     * sent over the wire when true.
+     */
+    private final boolean askWhenAutoModeCannotCheck;
+    /**
+     * Prepare for {@code ClaudeSDKClient.receiveResponse()} reading until the
+     * CLI reports "idle" ({@link ClaudeAgentOptions#waitForBackgroundAgents()}):
+     * keep the CLI's {@code sdk_host_only} session-state frames on the message
+     * stream ({@link #receiveMessages()} still hides them) and give every
+     * prompt a {@code uuid} so results can be matched to prompts.
+     */
+    private final boolean readUntilIdle;
+    /**
      * Optional system-prompt flag sent via initialize (see
      * {@link in.vidyalai.claude.sdk.types.config.SystemPromptPreset#snapshot()}).
      * Sent whenever set, including {@code false}.
@@ -434,6 +451,10 @@ public class QueryHandler implements AutoCloseable {
     private final Condition queueRoom = queueLock.newCondition();
     // Signalled when the holdback becomes empty, and on close().
     private final Condition holdbackReleased = queueLock.newCondition();
+    // Signalled whenever a message reaches messageQueue, the stream ends or
+    // closes, or trackPrompt() records a prompt: wakes a receiveFrame()
+    // waiting with a deadline or a stop check.
+    private final Condition messageArrived = queueLock.newCondition();
     // Segments held behind a transcript-mirror flush, oldest first; released
     // strictly in this order (see releaseHeld). Guarded by queueLock.
     private final ArrayDeque<HeldSegment> holdback = new ArrayDeque<>();
@@ -494,6 +515,38 @@ public class QueryHandler implements AutoCloseable {
     // Set once stdin is closed or the reader is gone: the run then stays
     // ended, since nothing can wait on a reopened one.
     private boolean runFinal = false;
+    // True once streamInput, having written no prompt, waits for a run the
+    // CLI reported (cliHasRunUnderWay). "idle" then ends the run even
+    // without a result.
+    private boolean waitsWithoutPrompt = false;
+
+    // Prompt accounting for readUntilIdle, kept by the consumer
+    // (receiveFrame) and the prompt writers (trackPrompt). Every field below
+    // is guarded by promptLock. Never held while waiting on anything.
+    private final Object promptLock = new Object();
+    // Session state as of the last frame the consumer took off the stream,
+    // not the reader's position, which runs ahead. Null until a
+    // session_state_changed frame is consumed: the CLI sends them only when
+    // asked, and CLIs too old to know CLAUDE_CODE_SDK_READS_SESSION_STATE
+    // never do.
+    @Nullable
+    private String consumedSessionState = null;
+    // Uuids of prompts written and not yet answered, oldest first. An entry
+    // is removed when a result that answers it is taken off the stream. The
+    // value turns true when the CLI reports that it is done with the prompt;
+    // the entry then goes at the next result or idle, answered or not.
+    private LinkedHashMap<String, Boolean> pendingPrompts = new LinkedHashMap<>();
+    private int promptsWritten = 0;
+    // promptsWritten when the last result that answered a prompt was taken
+    // off the stream.
+    private int writtenAtLastAnswer = 0;
+    // Whether any result so far has listed the prompts it answered
+    // (user_message_uuids). Once one has, only those lists count.
+    private boolean resultsListPrompts = false;
+    // Whether the last result taken off the stream answered a prompt.
+    private boolean lastResultAnsweredPrompt = false;
+    // Whether interrupt() has been called since that result was taken off.
+    private boolean interruptedSinceResult = false;
 
     // Task IDs of started-but-not-finished tasks. A result frame ends one turn,
     // not the run: background tasks keep running past it and still need stdin
@@ -606,8 +659,9 @@ public class QueryHandler implements AutoCloseable {
     }
 
     /**
-     * Creates a new QueryHandler with every initialize-request and run-end
-     * setting.
+     * Creates a new QueryHandler with the initialize-request and run-end
+     * settings, without {@code askWhenAutoModeCannotCheck} or
+     * {@code readUntilIdle} (both off).
      *
      * @param transport                the transport for I/O
      * @param isStreamingMode          whether using streaming (bidirectional) mode
@@ -649,6 +703,64 @@ public class QueryHandler implements AutoCloseable {
             long runEndCeilingMs,
             Duration initializeTimeout,
             @Nullable Integer maxMsgQSize) {
+        this(transport, isStreamingMode, canUseTool, hooks, sdkMcpServers, agents, excludeDynamicSections,
+                systemPromptSnapshot, skills, forwardSubagentText, false, verbatimPrompts, runEndCeilingMs,
+                false, initializeTimeout, maxMsgQSize);
+    }
+
+    /**
+     * Creates a new QueryHandler with every initialize-request, run-end and
+     * response-reading setting.
+     *
+     * @param transport                  the transport for I/O
+     * @param isStreamingMode            whether using streaming (bidirectional) mode
+     * @param canUseTool                 optional callback for tool permission requests (may
+     *                                   be null)
+     * @param hooks                      optional hook configurations
+     * @param sdkMcpServers              optional SDK MCP servers for in-process tool
+     *                                   execution
+     * @param agents                     optional agent definitions to send via initialize
+     *                                   request
+     * @param excludeDynamicSections     optional preset-prompt flag for cross-user caching
+     * @param systemPromptSnapshot       optional system-prompt flag sent via initialize
+     * @param skills                     optional skill allowlist sent via initialize
+     * @param forwardSubagentText        ask the CLI (via initialize) to forward subagent
+     *                                   text/thinking blocks, not just tool_use/tool_result
+     * @param askWhenAutoModeCannotCheck ask the CLI (via initialize) to send tool calls that
+     *                                   auto mode cannot check to {@code canUseTool} instead
+     *                                   of refusing them
+     * @param verbatimPrompts            mark every outgoing user message {@code client_composed}
+     *                                   so the CLI delivers it as written
+     * @param runEndCeilingMs            how long the run stays open past a result with no new
+     *                                   turn while the CLI still reports "running"; {@code 0}
+     *                                   waits for "idle" however long it takes
+     * @param readUntilIdle              prepare for {@code ClaudeSDKClient.receiveResponse()}
+     *                                   reading until the CLI reports "idle": keep the CLI's
+     *                                   {@code sdk_host_only} session-state frames on the
+     *                                   message stream ({@link #receiveMessages()} still hides
+     *                                   them) and give every prompt a {@code uuid} so results
+     *                                   can be matched to prompts. When false, prompts are
+     *                                   written unchanged and those frames dropped
+     * @param initializeTimeout          timeout for the initialize request
+     * @param maxMsgQSize                max message queue size
+     */
+    public QueryHandler(
+            Transport transport,
+            boolean isStreamingMode,
+            ClaudeAgentOptions.CanUseTool canUseTool, // may be null
+            @Nullable Map<HookEvent, List<HookMatcher>> hooks,
+            @Nullable Map<String, McpMessageHandler> sdkMcpServers,
+            @Nullable Map<String, AgentDefinition> agents,
+            @Nullable Boolean excludeDynamicSections,
+            @Nullable Boolean systemPromptSnapshot,
+            @Nullable Object skills,
+            boolean forwardSubagentText,
+            boolean askWhenAutoModeCannotCheck,
+            boolean verbatimPrompts,
+            long runEndCeilingMs,
+            boolean readUntilIdle,
+            Duration initializeTimeout,
+            @Nullable Integer maxMsgQSize) {
         this.transport = transport;
         this.isStreamingMode = isStreamingMode;
         this.canUseTool = canUseTool;
@@ -659,6 +771,8 @@ public class QueryHandler implements AutoCloseable {
         this.excludeDynamicSections = excludeDynamicSections;
         this.skills = skills;
         this.forwardSubagentText = forwardSubagentText;
+        this.askWhenAutoModeCannotCheck = askWhenAutoModeCannotCheck;
+        this.readUntilIdle = readUntilIdle;
         this.systemPromptSnapshot = systemPromptSnapshot;
         this.verbatimPrompts = verbatimPrompts;
         this.runEndCeilingMs = runEndCeilingMs;
@@ -741,6 +855,111 @@ public class QueryHandler implements AutoCloseable {
     }
 
     /**
+     * {@link #runEndCeilingMs(Map)} as a duration, capped at
+     * {@link #MAX_RUN_END_CEILING_MS}, or {@code null} for {@code 0} (no
+     * limit).
+     *
+     * @param optionsEnv the environment the options pass to the CLI
+     * @return the ceiling, or null for no limit
+     */
+    @Nullable
+    public static Duration runEndCeiling(Map<String, String> optionsEnv) {
+        return runEndCeiling(optionsEnv, System.getenv());
+    }
+
+    @Nullable
+    static Duration runEndCeiling(Map<String, String> optionsEnv, Map<String, String> ambientEnv) {
+        long ms = runEndCeilingMs(optionsEnv, ambientEnv);
+        return (ms > 0) ? Duration.ofMillis(Math.min(ms, MAX_RUN_END_CEILING_MS)) : null;
+    }
+
+    /**
+     * Whether a frame is a {@code system}/{@code session_state_changed} frame.
+     *
+     * @param message the raw frame
+     * @return true for a session-state frame
+     */
+    public static boolean isSessionStateFrame(Map<String, Object> message) {
+        return "system".equals(message.get("type")) && "session_state_changed".equals(message.get("subtype"));
+    }
+
+    /**
+     * A session-state frame the CLI sent only because the SDK asked for it.
+     *
+     * <p>With {@code CLAUDE_CODE_SDK_READS_SESSION_STATE} set (and
+     * {@code CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS} not), the CLI marks its
+     * {@code session_state_changed} frames {@code sdk_host_only}. The caller
+     * did not opt in to them, so they are hidden from
+     * {@link #receiveMessages()}.
+     *
+     * @param message the raw frame
+     * @return true for a host-only session-state frame
+     */
+    public static boolean isHostOnlyFrame(Map<String, Object> message) {
+        return isSessionStateFrame(message) && Boolean.TRUE.equals(message.get("sdk_host_only"));
+    }
+
+    /**
+     * Whether a frame shows a main-thread turn under way.
+     *
+     * <p>A {@code system}/{@code init} frame opens every turn. A main-thread
+     * {@code assistant} or {@code stream_event} frame also counts, in case the
+     * {@code init} frame was not seen.
+     *
+     * @param message the raw frame
+     * @return true if the frame shows a main-thread turn
+     */
+    public static boolean startsMainTurn(Map<String, Object> message) {
+        Object type = message.get("type");
+        if ("system".equals(type)) {
+            return "init".equals(message.get("subtype"));
+        }
+        return ("assistant".equals(type) || "stream_event".equals(type))
+                && (message.get("parent_tool_use_id") == null);
+    }
+
+    /**
+     * Whether a {@code result} frame ends a turn the app's own prompt started.
+     *
+     * <p>The CLI stamps a result with the {@code origin} of the input that
+     * began its turn: no origin for a prompt the app sent, kind {@code human}
+     * for one the app sent with an origin set. Any other kind
+     * ({@code task-notification}, {@code channel},
+     * {@code auto-continuation}, ...) is a turn the CLI started itself.
+     *
+     * @param message the raw {@code result} frame
+     * @return true if the app's prompt started the turn
+     */
+    public static boolean isPromptedResult(Map<String, Object> message) {
+        if (!(message.get("origin") instanceof Map<?, ?> origin)) {
+            return true;
+        }
+        Object kind = origin.get("kind");
+        return (kind == null) || "human".equals(kind);
+    }
+
+    /**
+     * How many of the app's prompts were still queued in the CLI when this
+     * {@code result} was produced. Above 0 means at least one more turn, with
+     * its own result, will follow.
+     *
+     * @param message the raw {@code result} frame
+     * @return the queued turn count, 0 when absent or not an integer
+     */
+    public static int queuedTurnCount(Map<String, Object> message) {
+        Object count = message.get("queued_turn_count");
+        if ((count instanceof Integer) || (count instanceof Long) || (count instanceof Short)
+                || (count instanceof Byte)) {
+            long value = ((Number) count).longValue();
+            return (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, value));
+        }
+        if (count instanceof java.math.BigInteger big) {
+            return (big.signum() > 0) ? Integer.MAX_VALUE : Integer.MIN_VALUE;
+        }
+        return 0;
+    }
+
+    /**
      * Initializes the control protocol if in streaming mode.
      *
      * @return initialization response with supported commands, or null if not
@@ -810,7 +1029,8 @@ public class QueryHandler implements AutoCloseable {
                     excludeDynamicSections,
                     skillsForWire,
                     forwardSubagentText ? Boolean.TRUE : null,
-                    systemPromptSnapshot);
+                    systemPromptSnapshot,
+                    askWhenAutoModeCannotCheck ? Boolean.TRUE : null);
 
             SDKControlResponse response = sendControlRequest(request, initializeTimeout);
             if (blocksOnFailure) {
@@ -958,6 +1178,7 @@ public class QueryHandler implements AutoCloseable {
             heldCount++;
         } else {
             messageQueue.add(msg);
+            messageArrived.signalAll();
         }
     }
 
@@ -1176,8 +1397,10 @@ public class QueryHandler implements AutoCloseable {
                         onSessionState(message.get("state"));
                         // Frames the CLI sent only because the transport asked
                         // for them (CLAUDE_CODE_SDK_READS_SESSION_STATE); the
-                        // caller did not opt in.
-                        if (Boolean.TRUE.equals(message.get("sdk_host_only"))) {
+                        // caller did not opt in. Kept only for
+                        // receiveResponse() to read until idle; see
+                        // readUntilIdle.
+                        if (isHostOnlyFrame(message) && !readUntilIdle) {
                             continue;
                         }
                     }
@@ -1343,6 +1566,7 @@ public class QueryHandler implements AutoCloseable {
                 // so no mirror_error can be queued behind it.
                 streamEnded = true;
                 messageQueue.add(endMessage);
+                messageArrived.signalAll();
             } finally {
                 queueLock.unlock();
             }
@@ -1437,6 +1661,7 @@ public class QueryHandler implements AutoCloseable {
                     heldCount++;
                 } else {
                     messageQueue.add(message);
+                    messageArrived.signalAll();
                 }
                 return true;
             }
@@ -1502,6 +1727,7 @@ public class QueryHandler implements AutoCloseable {
             if (holdback.isEmpty() && done.isDone()) {
                 if (message != null) {
                     messageQueue.add(message);
+                    messageArrived.signalAll();
                 }
                 return;
             }
@@ -1539,6 +1765,7 @@ public class QueryHandler implements AutoCloseable {
                 heldCount -= head.size();
                 messageQueue.addAll(head.mirrorErrors);
                 messageQueue.addAll(head.messages);
+                messageArrived.signalAll();
             }
             if (holdback.isEmpty()) {
                 holdbackReleased.signalAll();
@@ -1581,6 +1808,9 @@ public class QueryHandler implements AutoCloseable {
         heldCount = 0;
         holdbackReleased.signalAll();
         queueRoom.signalAll();
+        // close() drops the holdback first thing: a receiveFrame() waiting
+        // for a message notices it at once.
+        messageArrived.signalAll();
     }
 
     /** Wakes a reader waiting in {@link #enqueueBlocking} to re-check. */
@@ -1791,6 +2021,19 @@ public class QueryHandler implements AutoCloseable {
     }
 
     /**
+     * Whether {@code text} is null, empty or only whitespace, as Python's
+     * {@code not text or text.isspace()}: {@code str.isspace} also counts
+     * Unicode space separators such as NBSP, which {@link String#isBlank()}
+     * does not, and NEL (U+0085).
+     */
+    static boolean isBlank(@Nullable String text) {
+        if (text == null) {
+            return true;
+        }
+        return text.codePoints().allMatch(cp -> Character.isWhitespace(cp) || Character.isSpaceChar(cp) || (cp == 0x85));
+    }
+
+    /**
      * Converts the permission updates of a {@code canUseTool} allow result.
      *
      * <p>
@@ -1856,7 +2099,8 @@ public class QueryHandler implements AutoCloseable {
                         permissionReq.decisionReason(),
                         permissionReq.title(),
                         permissionReq.displayName(),
-                        permissionReq.description());
+                        permissionReq.description(),
+                        Boolean.TRUE.equals(permissionReq.autoModeUnchecked()));
 
                 // No SDK-side deadline, as in the Python SDK: a human approving
                 // a tool can take as long as it takes. The wait ends when the
@@ -1883,6 +2127,11 @@ public class QueryHandler implements AutoCloseable {
                     }
                 } else if (result instanceof PermissionResultDeny deny) {
                     responseData = deny.toMap(input);
+                    // Claude Code can put this message in an error tool result,
+                    // and the API refuses one with empty content.
+                    if (isBlank(deny.message())) {
+                        responseData.put("message", "Permission to use " + toolName + " has been denied.");
+                    }
                 } else {
                     throw new ClaudeSDKException(
                             "Unhandled permission result type: " + result.getClass().getName());
@@ -2264,6 +2513,9 @@ public class QueryHandler implements AutoCloseable {
      * @throws ClaudeSDKException if the interrupt request fails
      */
     public void interrupt() {
+        synchronized (promptLock) {
+            interruptedSinceResult = true;
+        }
         SDKControlInterruptRequest request = new SDKControlInterruptRequest();
         sendControlRequest(request, Duration.ofSeconds(RESULT_WAIT_SECS));
     }
@@ -2370,8 +2622,9 @@ public class QueryHandler implements AutoCloseable {
      *
      * <p>If SDK MCP servers, hooks, or a {@code canUseTool} callback require
      * bidirectional communication, keeps stdin open until the run ends: the
-     * CLI's "idle" session state after a result, or, from a CLI that reports
-     * no session state, the first result with no tracked tasks in flight. A
+     * CLI's "idle" session state after a result (any "idle" when streamInput
+     * wrote no prompt), or, from a CLI that reports no session state, the
+     * first result with no tracked tasks in flight. A
      * result frame ends one turn, not necessarily the run: background tasks
      * keep running past it, or have just finished and still wake the parent
      * for a follow-up turn, and those turns need stdin for control responses.
@@ -2421,7 +2674,7 @@ public class QueryHandler implements AutoCloseable {
         synchronized (runLock) {
             sessionState = (state instanceof String str) ? str : null;
             if ("idle".equals(sessionState)) {
-                if (resultReceived) {
+                if (resultReceived || waitsWithoutPrompt) {
                     maybeEndRun();
                 }
                 return;
@@ -2569,19 +2822,55 @@ public class QueryHandler implements AutoCloseable {
     }
 
     /**
+     * Whether the CLI reports a run, such as a deferred tool call it reruns.
+     *
+     * <p>A run is under way if the latest {@code session_state_changed}
+     * message says "running" or "requires_action". Before one has been read,
+     * the initialize response decides, with {@code resumes_deferred_tool: true}
+     * or one of those states as its {@code session_state}. Caller holds
+     * {@code runLock}.
+     */
+    private boolean cliHasRunUnderWay() {
+        String state = sessionState;
+        if (state == null) {
+            Map<String, Object> result = initializationBody();
+            if (Boolean.TRUE.equals(result.get("resumes_deferred_tool"))) {
+                return true;
+            }
+            state = (result.get("session_state") instanceof String reported) ? reported : null;
+        }
+        return "running".equals(state) || "requires_action".equals(state);
+    }
+
+    /** The initialize response's body, or an empty map. */
+    private Map<String, Object> initializationBody() {
+        SDKControlResponse response = initializationResult;
+        if ((response != null) && (response.response() instanceof ControlResponse ok) && (ok.response() != null)) {
+            return ok.response();
+        }
+        return Map.of();
+    }
+
+    /**
      * Streams input messages to transport, then closes stdin.
      *
      * <p>If SDK MCP servers, hooks, or a {@code canUseTool} callback are
      * present, waits for the run to end before closing stdin so bidirectional
      * control protocol traffic keeps working. Each prompt written owes a run
      * of its own, so the wait is for the last prompt's run, not an earlier
-     * one's. See {@link #waitForRunEndAndEndInput()}.
+     * one's. With no prompt written, it waits only if the CLI reports a run
+     * under way, such as a deferred tool call it reruns on a resume. See
+     * {@link #waitForRunEndAndEndInput()}.
      */
     public void streamInput(Iterator<Map<String, Object>> stream) {
         int written = 0;
         try {
             while (stream.hasNext() && (!closed.get())) {
                 Map<String, Object> message = stream.next();
+                // First, so that a prompt that can't be encoded leaves the run
+                // as it is.
+                String line = MAPPER.writeValueAsString(trackPrompt(stampUserMessage(message, verbatimPrompts)))
+                        + "\n";
                 // This prompt owes a run of its own, result included: an
                 // earlier one having ended does not end it.
                 synchronized (runLock) {
@@ -2589,8 +2878,7 @@ public class QueryHandler implements AutoCloseable {
                     resultReceived = false;
                     clearRunEndCeiling();
                 }
-                String json = MAPPER.writeValueAsString(stampUserMessage(message, verbatimPrompts));
-                transport.write(json + "\n");
+                transport.write(line);
                 written++;
             }
         } catch (Exception e) {
@@ -2604,18 +2892,21 @@ public class QueryHandler implements AutoCloseable {
         }
 
         try {
-            if (written > 0) {
-                waitForRunEndAndEndInput();
-            } else {
-                // Nothing was sent, so no result will arrive to release the
-                // hold; close immediately (mirrors the TypeScript SDK's
-                // messageCount guard).
-                synchronized (runLock) {
+            boolean waits;
+            synchronized (runLock) {
+                waits = (written > 0) || cliHasRunUnderWay();
+                if (waits) {
+                    waitsWithoutPrompt = (written == 0);
+                } else {
+                    // No prompt was written and the CLI reports no run, so
+                    // nothing will end a wait. Close stdin now.
                     runFinal = true;
                 }
-                if (!closed.get()) {
-                    transport.endInput();
-                }
+            }
+            if (waits) {
+                waitForRunEndAndEndInput();
+            } else if (!closed.get()) {
+                transport.endInput();
             }
         } catch (Exception e) {
             if (!closed.get()) {
@@ -2659,6 +2950,348 @@ public class QueryHandler implements AutoCloseable {
      */
     public Iterator<Message> receiveMessages() {
         return new MessageIterator();
+    }
+
+    /**
+     * Whether this handler was built to read until idle (see the
+     * {@code readUntilIdle} constructor parameter).
+     *
+     * @return true if {@code sdk_host_only} frames stay on the stream and
+     *         prompts are tracked
+     */
+    public boolean readUntilIdle() {
+        return readUntilIdle;
+    }
+
+    /**
+     * With {@code readUntilIdle}, records a message about to be written to
+     * the CLI and returns what to write; otherwise returns it unchanged.
+     *
+     * <p>A {@code user} message gets a new {@code uuid} unless it has a
+     * non-empty string one (the CLI takes it as the client's id for the
+     * message), and counts as unanswered until a result answers it. The
+     * caller's map is never changed: a message that needs a uuid is copied.
+     * Also wakes a {@link #receiveFrame} waiting with a {@code stop} check, so
+     * a response waiting past its result can end before the new prompt's
+     * turn.
+     *
+     * @param message the message about to be written
+     * @return the message to write
+     * @throws JsonProcessingException if the message cannot be written as
+     *                                 JSON; it is then not counted
+     */
+    public Map<String, Object> trackPrompt(Map<String, Object> message) throws JsonProcessingException {
+        if (!readUntilIdle || !"user".equals(message.get("type"))) {
+            return message;
+        }
+        Map<String, Object> tracked = message;
+        String promptUuid = (message.get("uuid") instanceof String given) ? given : null;
+        if ((promptUuid == null) || promptUuid.isEmpty()) {
+            promptUuid = UUID.randomUUID().toString();
+            tracked = new LinkedHashMap<>(message);
+            tracked.put("uuid", promptUuid);
+        }
+        // A message that can't be written must not count as a prompt: fail first.
+        MAPPER.writeValueAsString(tracked);
+        synchronized (promptLock) {
+            pendingPrompts.put(promptUuid, Boolean.FALSE);
+            promptsWritten++;
+        }
+        queueLock.lock();
+        try {
+            messageArrived.signalAll();
+        } finally {
+            queueLock.unlock();
+        }
+        return tracked;
+    }
+
+    /**
+     * Prompts written that no result taken off the stream has answered and
+     * the CLI has not dropped.
+     *
+     * @return the number of unanswered prompts
+     */
+    public int unansweredPrompts() {
+        synchronized (promptLock) {
+            return pendingPrompts.size();
+        }
+    }
+
+    /**
+     * The uuids of the unanswered prompts (see {@link #unansweredPrompts()}),
+     * oldest first.
+     *
+     * @return a snapshot of the unanswered prompts' uuids
+     */
+    public List<String> unansweredPromptUuids() {
+        synchronized (promptLock) {
+            return List.copyOf(pendingPrompts.keySet());
+        }
+    }
+
+    /**
+     * Prompts recorded by {@link #trackPrompt} so far.
+     *
+     * @return the number of prompts written
+     */
+    public int promptsWritten() {
+        synchronized (promptLock) {
+            return promptsWritten;
+        }
+    }
+
+    /**
+     * Whether the last result taken off the stream answered a prompt.
+     *
+     * @return true if it did
+     */
+    public boolean lastResultAnsweredPrompt() {
+        synchronized (promptLock) {
+            return lastResultAnsweredPrompt;
+        }
+    }
+
+    /**
+     * Whether {@link #interrupt()} has been called since the last result was
+     * taken off the stream.
+     *
+     * @return true if interrupted since then
+     */
+    public boolean interrupted() {
+        synchronized (promptLock) {
+            return interruptedSinceResult;
+        }
+    }
+
+    /**
+     * The session state as of the last {@code session_state_changed} frame the
+     * consumer took off the stream (with {@code readUntilIdle}), not the
+     * reader's position, which runs ahead.
+     *
+     * @return the state, or null until one is consumed
+     */
+    @Nullable
+    public String consumedSessionState() {
+        synchronized (promptLock) {
+            return consumedSessionState;
+        }
+    }
+
+    /**
+     * Whether a background agent or workflow the reader saw start has not
+     * finished yet (see {@link #trackTaskLifecycle}).
+     *
+     * @return true while one is running
+     */
+    public boolean backgroundAgentsRunning() {
+        return !inflightTasks.isEmpty();
+    }
+
+    /** Takes the prompts a result answers off pendingPrompts. Caller holds promptLock. */
+    private void accountResult(Map<String, Object> message) {
+        List<?> listed = (message.get("user_message_uuids") instanceof List<?> uuids) ? uuids : null;
+        if ((listed == null) && (message.get("user_message_uuid") instanceof String single)) {
+            listed = List.of(single);
+        }
+        boolean answered;
+        if (listed != null) {
+            // Every prompt the turn consumed: a batch the CLI merged into it
+            // and any prompt folded into it mid-turn.
+            resultsListPrompts = true;
+            answered = false;
+            for (Object promptUuid : listed) {
+                if ((promptUuid instanceof String uuid) && (pendingPrompts.remove(uuid) != null)) {
+                    answered = true;
+                }
+            }
+        } else if (resultsListPrompts) {
+            // This CLI names the prompts each turn answers, so a result
+            // naming none answers none of ours.
+            answered = false;
+        } else {
+            // Older CLIs name no prompts; count one per prompted result.
+            answered = isPromptedResult(message);
+            if (answered && !pendingPrompts.isEmpty()) {
+                pendingPrompts.remove(pendingPrompts.keySet().iterator().next());
+            }
+        }
+        lastResultAnsweredPrompt = answered;
+        if (answered) {
+            writtenAtLastAnswer = promptsWritten;
+        }
+        dropFinishedPrompts();
+    }
+
+    /**
+     * Notes the prompt a {@code command_lifecycle} frame says the CLI is done
+     * with.
+     *
+     * <p>No result names a prompt the CLI drops, such as one sent during a
+     * turn and blocked by a {@code UserPromptSubmit} hook. Left in
+     * pendingPrompts, it would end every later response at its first result.
+     * It is removed at the next result or "idle", not here, because the
+     * result that names a prompt taken in mid-turn comes after this frame.
+     * Caller holds promptLock.
+     */
+    private void noteFinishedPrompt(Map<String, Object> message) {
+        Object state = message.get("state");
+        if (("completed".equals(state) || "cancelled".equals(state) || "discarded".equals(state))
+                && (message.get("command_uuid") instanceof String promptUuid)
+                && pendingPrompts.containsKey(promptUuid)) {
+            pendingPrompts.put(promptUuid, Boolean.TRUE);
+        }
+    }
+
+    /** Caller holds promptLock. */
+    private void dropFinishedPrompts() {
+        pendingPrompts.values().removeIf(Boolean.TRUE::equals);
+    }
+
+    /**
+     * Takes the next SDK message off the stream, {@code sdk_host_only}
+     * included, waiting as long as it takes.
+     *
+     * @return the raw frame, or null at the end of the stream
+     * @throws ClaudeSDKException (or the reader's typed exception) if the
+     *                            stream ended in an error, or the thread was
+     *                            interrupted while waiting
+     */
+    @Nullable
+    public Map<String, Object> receiveFrame() {
+        return receiveFrame(null, null);
+    }
+
+    /**
+     * Takes the next SDK message off the stream, {@code sdk_host_only}
+     * included.
+     *
+     * <p>Returns {@code null} at the end of the stream (or once the handler
+     * is closed), once {@code deadlineNanos} (a {@link System#nanoTime()}
+     * value) passes with nothing to read (frames already buffered are
+     * returned even past it), or as soon as {@code stop} is true, before
+     * taking another frame. A frame that arrives as the deadline passes is
+     * never lost: it is either returned or left for the next read. Raises the
+     * reader's error. With {@code readUntilIdle}, keeps
+     * {@link #consumedSessionState()} and the prompt accounting current.
+     *
+     * <p>If the calling thread is interrupted while it waits, the interrupt
+     * flag is restored and a {@link ClaudeSDKException} caused by the
+     * {@link InterruptedException} is thrown; nothing is taken.
+     *
+     * @param deadlineNanos when to give up, or null for no deadline
+     * @param stop          checked before each frame is taken, or null
+     * @return the raw frame, or null as above
+     */
+    @Nullable
+    public Map<String, Object> receiveFrame(@Nullable Long deadlineNanos, @Nullable BooleanSupplier stop) {
+        try {
+            return takeFrame(deadlineNanos, stop);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ClaudeSDKException("Interrupted while waiting for the next message", e);
+        }
+    }
+
+    /**
+     * {@link #receiveFrame(Long, BooleanSupplier)}, interruptibly.
+     *
+     * <p>Waits on {@code messageArrived} rather than in a blocking take, so a
+     * deadline or a stop check never takes a frame it then cannot return.
+     * The {@link #QUEUE_WAKE_MS} bound on each wait is only a backstop.
+     */
+    @Nullable
+    private Map<String, Object> takeFrame(@Nullable Long deadlineNanos, @Nullable BooleanSupplier stop)
+            throws InterruptedException {
+        Map<String, Object> message;
+        queueLock.lockInterruptibly();
+        try {
+            while (true) {
+                if (closed.get()) {
+                    // disconnect() was called, by the code reading the
+                    // messages or while it waited: the stream is over.
+                    return null;
+                }
+                if ((stop != null) && stop.getAsBoolean()) {
+                    return null;
+                }
+                // Read the terminal flag BEFORE polling. The reader sets it
+                // (under queueLock) after its last enqueue, so once it is
+                // seen, an empty queue means the stream is fully drained: end
+                // it, with the reader's error if it failed. This is what
+                // guarantees the end and the error even for a reader created
+                // after another consumed the in-band markers.
+                boolean ended = streamEnded;
+                message = messageQueue.poll();
+                if (message != null) {
+                    if (!ended) {
+                        // There is room again for a reader holding back.
+                        queueRoom.signalAll();
+                    }
+                    break;
+                }
+                if (ended) {
+                    Map<String, Object> error = streamError;
+                    if (error != null) {
+                        throw toThrowable(error);
+                    }
+                    return null;
+                }
+                long waitNanos = TimeUnit.MILLISECONDS.toNanos(QUEUE_WAKE_MS);
+                if (deadlineNanos != null) {
+                    long remaining = deadlineNanos - System.nanoTime();
+                    if (remaining <= 0) {
+                        return null;
+                    }
+                    waitNanos = Math.min(waitNanos, remaining);
+                }
+                messageArrived.awaitNanos(waitNanos);
+            }
+        } finally {
+            queueLock.unlock();
+        }
+
+        Object type = message.get("type");
+        if ("end".equals(type)) {
+            // A stream that ended in an error ends in it for every reader,
+            // also one that finds only the end marker because another took
+            // the error.
+            Map<String, Object> error = streamError;
+            if (error != null) {
+                throw toThrowable(error);
+            }
+            return null;
+        }
+        if ("error".equals(type)) {
+            throw toThrowable(message);
+        }
+        if (!readUntilIdle) {
+            return message;
+        }
+        synchronized (promptLock) {
+            if (isSessionStateFrame(message)) {
+                Object state = message.get("state");
+                consumedSessionState = (state instanceof String str) ? str : null;
+                if ("idle".equals(state)) {
+                    dropFinishedPrompts();
+                    if (!resultsListPrompts && (promptsWritten == writtenAtLastAnswer)) {
+                        // A CLI whose results name no prompts: it is idle, and
+                        // no prompt was written after the last answered result
+                        // was read, so take every earlier prompt as answered.
+                        // (Once results list their prompts, only the lists
+                        // count: an idle read late can predate a prompt written
+                        // before the last answer.)
+                        pendingPrompts.clear();
+                    }
+                }
+            } else if ("result".equals(type)) {
+                interruptedSinceResult = false;
+                accountResult(message);
+            } else if ("command_lifecycle".equals(type)) {
+                noteFinishedPrompt(message);
+            }
+        }
+        return message;
     }
 
     /**
@@ -2952,81 +3585,46 @@ public class QueryHandler implements AutoCloseable {
         private Message nextMessage = null;
         private boolean done = false;
 
+        /**
+         * Waits for the next message: {@code sdk_host_only} frames are left
+         * out (see {@link #isHostOnlyFrame}), and frames the parser does not
+         * know are skipped. Ends when the stream ends or the handler closes,
+         * also when close() is called while the caller is busy with the
+         * previous message.
+         */
         @Override
         public boolean hasNext() {
             if (nextMessage != null) {
                 return true;
             }
-            if (done) {
-                return false;
-            }
-
-            try {
-                // Poll with a timeout rather than take(), so the loop wakes to
-                // notice close() and the stream's terminal state.
-                while (!done) {
-                    // Check closed flag to avoid blocking forever
-                    if (closed.get()) {
-                        done = true;
-                        return false;
-                    }
-
-                    // Read the terminal flag BEFORE polling. The reader sets it
-                    // after its last enqueue, so once it is seen, a poll that
-                    // finds the queue empty means the stream is fully drained:
-                    // end it, with the reader's error if it failed. This is
-                    // what guarantees the end and the error even when the
-                    // in-band markers could not be queued (queue full), and
-                    // for an iterator created after another consumed them.
-                    boolean ended = streamEnded;
-                    Map<String, Object> message = (ended
-                            ? messageQueue.poll()
-                            : messageQueue.poll(QUEUE_WAKE_MS, TimeUnit.MILLISECONDS));
-                    if ((message != null) && !ended) {
-                        // There is room again for a reader holding back.
-                        signalQueueRoom();
-                    }
-                    if ((message == null) && ended) {
-                        done = true;
-                        Map<String, Object> error = streamError;
-                        if (error != null) {
-                            throw toThrowable(error);
-                        }
-                        return false;
-                    }
-                    if (message != null) {
-                        // Check for end marker
-                        if ("end".equals(message.get("type"))) {
-                            done = true;
-                            // A stream that ended in an error ends in it for
-                            // every iterator, also one that finds only the
-                            // end marker because another took the error.
-                            Map<String, Object> error = streamError;
-                            if (error != null) {
-                                throw toThrowable(error);
-                            }
-                            return false;
-                        }
-                        if ("error".equals(message.get("type"))) {
-                            done = true;
-                            throw toThrowable(message);
-                        }
-
-                        Message parsed = MessageParser.parse(message);
-                        if (parsed != null) {
-                            nextMessage = parsed;
-                            return true;
-                        }
-                        // Unknown message type, skip and continue
-                    }
+            while (!done) {
+                Map<String, Object> frame;
+                try {
+                    frame = takeFrame(null, null);
+                } catch (InterruptedException e) {
+                    // Not the end of the stream: ending quietly here made an
+                    // interrupted ClaudeSDK.query() return a truncated list.
+                    // The iterator stays usable: once the flag is cleared, a
+                    // later hasNext() waits again.
+                    Thread.currentThread().interrupt();
+                    throw new ClaudeSDKException("Interrupted while waiting for the next message", e);
+                } catch (RuntimeException e) {
+                    done = true;
+                    throw e;
                 }
-            } catch (InterruptedException e) {
-                // Not the end of the stream: ending quietly here made an
-                // interrupted ClaudeSDK.query() return a truncated list.
-                // The iterator stays usable: once the flag is cleared, a
-                // later hasNext() waits again.
-                Thread.currentThread().interrupt();
-                throw new ClaudeSDKException("Interrupted while waiting for the next message", e);
+                if (frame == null) {
+                    done = true;
+                    return false;
+                }
+                if (isHostOnlyFrame(frame)) {
+                    continue;
+                }
+                Message parsed = MessageParser.parse(frame);
+                if (parsed != null) {
+                    nextMessage = parsed;
+                    return true;
+                }
+                // Unknown message type, skip and continue
             }
             return false;
         }

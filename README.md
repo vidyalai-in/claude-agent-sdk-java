@@ -288,6 +288,25 @@ try {
 }
 ```
 
+### Waiting for Background Sub-agents
+
+By default `receiveResponse()` stops at the first `ResultMessage`, even if Claude started a sub-agent in the background that is still running. Turn on `waitForBackgroundAgents` to keep reading through the turns Claude runs when that work finishes, until Claude reports it is idle:
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+    .waitForBackgroundAgents(true)
+    .build();
+
+try (var client = ClaudeSDK.createClient(options)) {
+    client.connect("Research these three topics in parallel background agents");
+    for (Message msg : client.receiveResponse()) {   // may yield several ResultMessages
+        System.out.println(msg);
+    }
+}
+```
+
+The wait has no time limit while a background sub-agent the SDK saw start is still running; otherwise it ends once `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (10 minutes by default, `0` for none) passes between turns. Background shell commands are not waited for. It needs Claude Code 2.1.284 or later, and `ClaudeSDK.query()` ignores it. Calling `disconnect()` while the CLI is still busy stops it after 5 seconds and logs a warning.
+
 ### Interrupt Execution
 
 ```java
@@ -680,6 +699,8 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
     .build();
 ```
 
+Where auto mode's safety check isn't available (for example behind a gateway that drops it), the CLI refuses the calls that need it. With `askWhenAutoModeCannotCheck(true)` it sends them to `canUseTool` instead, with `context.autoModeUnchecked()` set. Turn this on only if a person answers the callback. A `PermissionResultDeny` with a blank message is sent as `Permission to use <tool> has been denied.`, because the API rejects an empty error tool result.
+
 ### Modifying Tool Input
 
 ```java
@@ -892,6 +913,18 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
     .sandbox(sandbox)
     .build();
 ```
+
+`SandboxSettings.builder()` also sets what sandboxed commands may read and write (`filesystem`), which credential files and environment variables they can't see (`credentials`), `failIfUnavailable`, and a custom `ripgrep` command:
+
+```java
+SandboxSettings sandbox = SandboxSettings.builder()
+    .enabled(true)
+    .filesystem(new SandboxFilesystemConfig(
+        null, null, List.of("~/.ssh"), null, null, null))  // denyRead
+    .build();
+```
+
+When `settings` also has a `sandbox` block, the `sandbox` option is merged into it key by key rather than replacing it. `filesystem.denyRead`, `filesystem.denyWrite`, `network.deniedDomains`, `credentials.files` and `credentials.envVars` are combined; other keys set in the option win. See `ClaudeAgentOptions.Builder.sandbox` for the full rules.
 
 ## Message Types
 

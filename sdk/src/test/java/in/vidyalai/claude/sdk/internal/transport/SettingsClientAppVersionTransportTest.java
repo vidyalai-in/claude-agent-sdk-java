@@ -66,7 +66,7 @@ class SettingsClientAppVersionTransportTest {
         @SuppressWarnings("unchecked")
         private Map<String, Object> mergedSettings(ClaudeAgentOptions options) throws IOException {
             List<String> cmd = buildCommand(options);
-            return MAPPER.readValue(cmd.get(cmd.indexOf("--settings") + 1), Map.class);
+            return MAPPER.readValue(CommandArgs.twoArgumentValue(cmd, "--settings"), Map.class);
         }
 
         @Test
@@ -114,6 +114,10 @@ class SettingsClientAppVersionTransportTest {
                 // be dropped silently
                 "settings.json|{\"permissions\": {}} {\"hooks\": {}}",
                 "{\"a\": 1} {\"env\": {\"KEY\": \"secret-value\"}}|NONE",
+                // Not "{...}" so taken for a path, which then cannot be read:
+                // the error must not quote it as the file name either
+                "'{\"env\": {\"KEY\": \"secret-value\"}};'|NONE",
+                "'[{\"env\": {\"KEY\": \"secret-value\"}}]'|NONE",
         })
         void unloadableSettingsThrowInsteadOfBeingDropped(String settings, String contents) throws IOException {
             if (contents != null) {
@@ -126,7 +130,12 @@ class SettingsClientAppVersionTransportTest {
                     .hasMessageContaining("settings")
                     // Inline settings can hold secrets
                     .satisfies(e -> assertThat(String.valueOf(e.getMessage())).doesNotContain("secret-value"))
-                    .satisfies(e -> assertThat(String.valueOf(e.getCause())).doesNotContain("secret-value"));
+                    .satisfies(e -> assertThat(String.valueOf(e.getCause())).doesNotContain("secret-value"))
+                    .satisfies(e -> {
+                        java.io.StringWriter trace = new java.io.StringWriter();
+                        e.printStackTrace(new java.io.PrintWriter(trace));
+                        assertThat(trace.toString()).doesNotContain("secret-value");
+                    });
         }
 
         @Test
@@ -136,7 +145,7 @@ class SettingsClientAppVersionTransportTest {
                     .settings("missing.json")
                     .build());
 
-            assertThat(cmd.get(cmd.indexOf("--settings") + 1)).isEqualTo("missing.json");
+            assertThat(CommandArgs.twoArgumentValue(cmd, "--settings")).isEqualTo("missing.json");
         }
     }
 

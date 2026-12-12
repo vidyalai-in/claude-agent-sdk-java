@@ -40,6 +40,9 @@ import com.fasterxml.jackson.annotation.JsonTypeName;
  *                                system prompt it recorded on its first request (see
  *                                {@link in.vidyalai.claude.sdk.types.config.SystemPromptPreset#snapshot()}).
  *                                Sent whenever set, including {@code false}
+ * @param askWhenAutoModeCannotCheck Ask the CLI to send tool calls that auto mode cannot
+ *                                check to {@code canUseTool} instead of refusing them. Only
+ *                                included when true (omission is the default behavior)
  */
 @JsonTypeName("initialize")
 @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -49,7 +52,8 @@ public record SDKControlInitializeRequest(
         @Nullable Boolean excludeDynamicSections,
         @Nullable List<String> skills,
         @Nullable Boolean forwardSubagentText,
-        @Nullable Boolean systemPromptSnapshot) implements SDKControlRequestData {
+        @Nullable Boolean systemPromptSnapshot,
+        @Nullable Boolean askWhenAutoModeCannotCheck) implements SDKControlRequestData {
 
     /**
      * Backwards-compatible constructor without excludeDynamicSections.
@@ -57,7 +61,7 @@ public record SDKControlInitializeRequest(
     public SDKControlInitializeRequest(
             @Nullable Map<HookEvent, List<Map<String, Object>>> hooks,
             @Nullable Map<String, AgentDefinition> agents) {
-        this(hooks, agents, null, null, null, null);
+        this(hooks, agents, null, null, null, null, null);
     }
 
     /**
@@ -67,7 +71,7 @@ public record SDKControlInitializeRequest(
             @Nullable Map<HookEvent, List<Map<String, Object>>> hooks,
             @Nullable Map<String, AgentDefinition> agents,
             @Nullable Boolean excludeDynamicSections) {
-        this(hooks, agents, excludeDynamicSections, null, null, null);
+        this(hooks, agents, excludeDynamicSections, null, null, null, null);
     }
 
     /**
@@ -78,7 +82,7 @@ public record SDKControlInitializeRequest(
             @Nullable Map<String, AgentDefinition> agents,
             @Nullable Boolean excludeDynamicSections,
             @Nullable List<String> skills) {
-        this(hooks, agents, excludeDynamicSections, skills, null, null);
+        this(hooks, agents, excludeDynamicSections, skills, null, null, null);
     }
 
     /**
@@ -90,7 +94,20 @@ public record SDKControlInitializeRequest(
             @Nullable Boolean excludeDynamicSections,
             @Nullable List<String> skills,
             @Nullable Boolean forwardSubagentText) {
-        this(hooks, agents, excludeDynamicSections, skills, forwardSubagentText, null);
+        this(hooks, agents, excludeDynamicSections, skills, forwardSubagentText, null, null);
+    }
+
+    /**
+     * Backwards-compatible constructor without askWhenAutoModeCannotCheck.
+     */
+    public SDKControlInitializeRequest(
+            @Nullable Map<HookEvent, List<Map<String, Object>>> hooks,
+            @Nullable Map<String, AgentDefinition> agents,
+            @Nullable Boolean excludeDynamicSections,
+            @Nullable List<String> skills,
+            @Nullable Boolean forwardSubagentText,
+            @Nullable Boolean systemPromptSnapshot) {
+        this(hooks, agents, excludeDynamicSections, skills, forwardSubagentText, systemPromptSnapshot, null);
     }
 
     @Override

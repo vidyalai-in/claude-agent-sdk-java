@@ -145,6 +145,12 @@ class SessionsParityTest {
         assertThat(Sessions.findProjectDir(longPath)).isNull();
 
         Path bunHashed = Files.createDirectories(projects.resolve(prefix + "-bunhash"));
+        // A prefix match counts only if one of its sessions records this path.
+        writeSession(bunHashed, SID, userLine("m1", "no cwd"));
+        assertThat(Sessions.findProjectDir(longPath)).isNull();
+
+        writeSession(bunHashed, SID2, json(Map.of("type", "user", "cwd", longPath,
+                "message", Map.of("role", "user", "content", "hi"))));
         assertThat(Sessions.findProjectDir(longPath)).isEqualTo(bunHashed);
     }
 
@@ -501,20 +507,21 @@ class SessionsParityTest {
     }
 
     @Test
-    void worktreeNamesCompareCaseInsensitivelyOnWindows() throws IOException {
-        Path repo = initRepo("repo");
-        Path wt = addWorktree(repo, "repo-wt");
-        writeSession(projectDirFor(repo.toString()), SID, userLine("m1", "main"));
-        Path upper = projects.resolve(Sessions.sanitizePath(wt.toString()).toUpperCase(java.util.Locale.ROOT));
-        Files.createDirectories(upper);
-        writeSession(upper, SID2, userLine("m1", "upper"));
+    void longPathPrefixCandidatesCompareCaseInsensitivelyOnWindows() throws IOException {
+        // The exact-name lookup goes through the file system (case-insensitive
+        // on Windows); the long-path prefix candidates and their recorded cwd
+        // compare case-insensitively there, as Python's os.path.normcase does.
+        String longPath = "/" + "a".repeat(250);
+        String prefix = Sessions.sanitizePath(longPath).substring(0, Sessions.MAX_SANITIZED_LENGTH);
+        Path upper = Files.createDirectories(projects.resolve(prefix.toUpperCase(java.util.Locale.ROOT) + "-BUNHASH"));
+        writeSession(upper, SID, json(Map.of("type", "user", "cwd", longPath.toUpperCase(java.util.Locale.ROOT),
+                "message", Map.of("role", "user", "content", "hi"))));
 
-        assertThat(ids(Sessions.listSessions(repo.toString(), null, true))).containsExactly(SID);
+        assertThat(Sessions.findProjectDir(longPath)).isNull();
         String osName = System.getProperty("os.name");
         try {
             System.setProperty("os.name", "Windows 11");
-            assertThat(ids(Sessions.listSessions(repo.toString(), null, true)))
-                    .containsExactlyInAnyOrder(SID, SID2);
+            assertThat(Sessions.findProjectDir(longPath)).isEqualTo(upper);
         } finally {
             System.setProperty("os.name", osName);
         }

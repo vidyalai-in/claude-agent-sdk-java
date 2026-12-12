@@ -182,10 +182,8 @@ class SubprocessCLITransportTest {
         SubprocessCLITransport transport = new SubprocessCLITransport(options);
         List<String> cmd = transport.buildCommand();
 
-        int idx = cmd.indexOf("--thinking");
-        assertThat(idx).isGreaterThanOrEqualTo(0);
-        assertThat(cmd.get(idx + 1)).isEqualTo("adaptive");
-        assertThat(cmd).doesNotContain("--max-thinking-tokens");
+        assertThat(CommandArgs.flagValue(cmd, "--thinking")).isEqualTo("adaptive");
+        assertThat(CommandArgs.flagValues(cmd, "--max-thinking-tokens")).isEmpty();
         transport.close();
     }
 
@@ -198,10 +196,8 @@ class SubprocessCLITransportTest {
         SubprocessCLITransport transport = new SubprocessCLITransport(options);
         List<String> cmd = transport.buildCommand();
 
-        int idx = cmd.indexOf("--max-thinking-tokens");
-        assertThat(idx).isGreaterThanOrEqualTo(0);
-        assertThat(cmd.get(idx + 1)).isEqualTo("5000");
-        assertThat(cmd).doesNotContain("--thinking");
+        assertThat(CommandArgs.flagValue(cmd, "--max-thinking-tokens")).isEqualTo("5000");
+        assertThat(CommandArgs.flagValues(cmd, "--thinking")).isEmpty();
         transport.close();
     }
 
@@ -214,10 +210,8 @@ class SubprocessCLITransportTest {
         SubprocessCLITransport transport = new SubprocessCLITransport(options);
         List<String> cmd = transport.buildCommand();
 
-        int idx = cmd.indexOf("--thinking");
-        assertThat(idx).isGreaterThanOrEqualTo(0);
-        assertThat(cmd.get(idx + 1)).isEqualTo("disabled");
-        assertThat(cmd).doesNotContain("--max-thinking-tokens");
+        assertThat(CommandArgs.flagValue(cmd, "--thinking")).isEqualTo("disabled");
+        assertThat(CommandArgs.flagValues(cmd, "--max-thinking-tokens")).isEmpty();
         transport.close();
     }
 
@@ -231,9 +225,7 @@ class SubprocessCLITransportTest {
         SubprocessCLITransport transport = new SubprocessCLITransport(options);
         List<String> cmd = transport.buildCommand();
 
-        int idx = cmd.indexOf("--thinking-display");
-        assertThat(idx).isGreaterThanOrEqualTo(0);
-        assertThat(cmd.get(idx + 1)).isEqualTo("summarized");
+        assertThat(CommandArgs.flagValue(cmd, "--thinking-display")).isEqualTo("summarized");
         transport.close();
     }
 
@@ -247,9 +239,7 @@ class SubprocessCLITransportTest {
         SubprocessCLITransport transport = new SubprocessCLITransport(options);
         List<String> cmd = transport.buildCommand();
 
-        int idx = cmd.indexOf("--thinking-display");
-        assertThat(idx).isGreaterThanOrEqualTo(0);
-        assertThat(cmd.get(idx + 1)).isEqualTo("omitted");
+        assertThat(CommandArgs.flagValue(cmd, "--thinking-display")).isEqualTo("omitted");
         transport.close();
     }
 
@@ -263,7 +253,7 @@ class SubprocessCLITransportTest {
         SubprocessCLITransport transport = new SubprocessCLITransport(options);
         List<String> cmd = transport.buildCommand();
 
-        assertThat(cmd).doesNotContain("--thinking-display");
+        assertThat(CommandArgs.flagValues(cmd, "--thinking-display")).isEmpty();
         transport.close();
     }
 
@@ -278,12 +268,8 @@ class SubprocessCLITransportTest {
         SubprocessCLITransport transport = new SubprocessCLITransport(options);
         List<String> cmd = transport.buildCommand();
 
-        int budgetIdx = cmd.indexOf("--max-thinking-tokens");
-        assertThat(budgetIdx).isGreaterThanOrEqualTo(0);
-        assertThat(cmd.get(budgetIdx + 1)).isEqualTo("20000");
-        int displayIdx = cmd.indexOf("--thinking-display");
-        assertThat(displayIdx).isGreaterThanOrEqualTo(0);
-        assertThat(cmd.get(displayIdx + 1)).isEqualTo("omitted");
+        assertThat(CommandArgs.flagValue(cmd, "--max-thinking-tokens")).isEqualTo("20000");
+        assertThat(CommandArgs.flagValue(cmd, "--thinking-display")).isEqualTo("omitted");
         transport.close();
     }
 
@@ -296,7 +282,7 @@ class SubprocessCLITransportTest {
         SubprocessCLITransport transport = new SubprocessCLITransport(options);
         List<String> cmd = transport.buildCommand();
 
-        assertThat(cmd).doesNotContain("--thinking-display");
+        assertThat(CommandArgs.flagValues(cmd, "--thinking-display")).isEmpty();
         transport.close();
     }
 
@@ -482,9 +468,7 @@ class SubprocessCLITransportTest {
         SubprocessCLITransport transport = new SubprocessCLITransport(options);
         List<String> cmd = transport.buildCommand();
 
-        int idx = cmd.indexOf("--effort");
-        assertThat(idx).isGreaterThanOrEqualTo(0);
-        assertThat(cmd.get(idx + 1)).isEqualTo("xhigh");
+        assertThat(CommandArgs.flagValue(cmd, "--effort")).isEqualTo("xhigh");
         transport.close();
     }
 
@@ -524,10 +508,8 @@ class SubprocessCLITransportTest {
         SubprocessCLITransport transport = new SubprocessCLITransport(options);
         List<String> cmd = transport.buildCommand();
 
-        int idx = cmd.indexOf("--thinking");
-        assertThat(idx).isGreaterThanOrEqualTo(0);
-        assertThat(cmd.get(idx + 1)).isEqualTo("adaptive");
-        assertThat(cmd).doesNotContain("--max-thinking-tokens");
+        assertThat(CommandArgs.flagValue(cmd, "--thinking")).isEqualTo("adaptive");
+        assertThat(CommandArgs.flagValues(cmd, "--max-thinking-tokens")).isEmpty();
         transport.close();
     }
 
@@ -793,9 +775,7 @@ class SubprocessCLITransportTest {
         SubprocessCLITransport transport = new SubprocessCLITransport(options);
         try {
             List<String> cmd = transport.buildCommand();
-            int idx = cmd.indexOf("--allowedTools");
-            assertThat(idx).isGreaterThanOrEqualTo(0);
-            assertThat(cmd.get(idx + 1)).isEqualTo("Read,Write,Skill(pdf)");
+            assertThat(CommandArgs.flagValue(cmd, "--allowedTools")).isEqualTo("Read,Write,Skill(pdf)");
         } finally {
             transport.close();
         }
@@ -828,8 +808,7 @@ class SubprocessCLITransportTest {
         SubprocessCLITransport transport = new SubprocessCLITransport(options);
         try {
             List<String> cmd = transport.buildCommand();
-            int idx = cmd.indexOf("--allowedTools");
-            assertThat(cmd.get(idx + 1)).isEqualTo("Skill(pdf)");
+            assertThat(CommandArgs.flagValue(cmd, "--allowedTools")).isEqualTo("Skill(pdf)");
         } finally {
             transport.close();
         }
@@ -845,8 +824,7 @@ class SubprocessCLITransportTest {
         SubprocessCLITransport transport = new SubprocessCLITransport(options);
         try {
             List<String> cmd = transport.buildCommand();
-            int idx = cmd.indexOf("--allowedTools");
-            assertThat(cmd.get(idx + 1)).isEqualTo("Skill,Read");
+            assertThat(CommandArgs.flagValue(cmd, "--allowedTools")).isEqualTo("Skill,Read");
         } finally {
             transport.close();
         }
@@ -1136,9 +1114,7 @@ class SubprocessCLITransportTest {
         SubprocessCLITransport transport = new SubprocessCLITransport(options);
         List<String> cmd = transport.buildCommand();
 
-        int idx = cmd.indexOf("--settings");
-        assertThat(idx).isGreaterThanOrEqualTo(0);
-        JsonNode parsed = new ObjectMapper().readTree(cmd.get(idx + 1));
+        JsonNode parsed = new ObjectMapper().readTree(CommandArgs.twoArgumentValue(cmd, "--settings"));
         assertThat(parsed.path("sandbox").path("ignoreViolations"))
                 .isEqualTo(new ObjectMapper().readTree(
                         "{\"*\": [\"/etc/hosts\"], \"npm test\": [\"registry.npmjs.org\"]}"));

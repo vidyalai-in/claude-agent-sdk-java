@@ -175,7 +175,7 @@ public class MultiTurnConversation {
             }
 
             // Switch to a different model
-            client.setModel("claude-sonnet-4-5");
+            client.setModel("claude-sonnet-5-5");
 
             message = "What model are you now?";
             System.out.println("\n--- Turn 2 ---: " + message);

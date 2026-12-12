@@ -52,6 +52,7 @@ import in.vidyalai.claude.sdk.internal.SdkVersion;
 import in.vidyalai.claude.sdk.internal.Threads;
 import in.vidyalai.claude.sdk.internal.Uninterruptibly;
 import in.vidyalai.claude.sdk.transport.Transport;
+import in.vidyalai.claude.sdk.types.config.SandboxSettings;
 import in.vidyalai.claude.sdk.types.config.SdkBeta;
 import in.vidyalai.claude.sdk.types.config.SettingSource;
 import in.vidyalai.claude.sdk.types.config.SystemPromptCustom;
@@ -697,11 +698,18 @@ public class SubprocessCLITransport implements Transport {
                 }
             }
             if (!bad.isEmpty()) {
-                // Name the preceding flag when there is one; an argument value
-                // is far easier to trace back than a bare index.
-                String context = ((i > 1) && cmd.get(i - 1).startsWith("--"))
-                        ? ("the value of " + cmd.get(i - 1))
-                        : ("CLI argument " + i);
+                // Name the flag when there is one, attached ("--flag=value")
+                // or preceding; an argument value is far easier to trace back
+                // than a bare index.
+                int eq = arg.indexOf('=');
+                String context;
+                if (arg.startsWith("--") && (eq > 2)) {
+                    context = "the value of " + arg.substring(0, eq);
+                } else if ((i > 1) && cmd.get(i - 1).startsWith("--") && (cmd.get(i - 1).indexOf('=') < 0)) {
+                    context = "the value of " + cmd.get(i - 1);
+                } else {
+                    context = "CLI argument " + i;
+                }
                 throw new IllegalArgumentException(
                         "Refusing to pass " + context + " to a Windows batch CLI: it "
                                 + "contains cmd.exe metacharacters " + bad + ", which "
@@ -758,19 +766,40 @@ public class SubprocessCLITransport implements Transport {
      * launching without them would drop the caller's permission rules and
      * hooks.
      *
+     * <p>
+     * The sandbox option is merged over the settings' {@code sandbox} block
+     * key by key, as {@link #mergeSandboxSettings} describes, not put in its
+     * place.
+     *
+     * <p>
+     * With a sandbox set, {@code extraArgs.get("settings")} is used when
+     * {@code settings} is unset, and {@link #buildCommand()} does not send it
+     * as a flag of its own: Claude Code reads only the last {@code --settings}
+     * flag, so a second one would replace this value.
+     *
      * @throws CLIConnectionException if the settings cannot be loaded
      */
     @Nullable
     private String buildSettingsValue() {
         String settings = options.settings();
-        if (options.sandbox() == null) {
+        SandboxSettings sandbox = options.sandbox();
+        if (sandbox == null) {
             return settings;
+        }
+        if (settings == null) {
+            String fromExtraArgs = options.extraArgs().get("settings");
+            // A blank value is the Java spelling of a bare flag: no settings.
+            if ((fromExtraArgs != null) && !fromExtraArgs.isBlank()) {
+                settings = fromExtraArgs;
+            }
         }
 
         Map<String, Object> settingsObj = new LinkedHashMap<>();
         if (settings != null) {
             String json = settings.trim();
+            String settingsPath = null;
             if (!(json.startsWith("{") && json.endsWith("}"))) {
+                settingsPath = json;
                 json = readSettingsFile(json);
             }
             Object parsed;
@@ -790,14 +819,18 @@ public class SubprocessCLITransport implements Transport {
                                 : ""));
             }
             if (!(parsed instanceof Map<?, ?> map)) {
-                throw new CLIConnectionException("Failed to load settings: expected a JSON object, got "
+                // Only a file can get here: inline JSON that begins with "{"
+                // and ends with "}" parses to an object or not at all.
+                throw new CLIConnectionException("Failed to load settings: "
+                        + ((settingsPath != null) ? settingsPath : "the settings")
+                        + " must contain a JSON object, got "
                         + ((parsed == null) ? "null" : parsed.getClass().getSimpleName()));
             }
             for (Map.Entry<?, ?> entry : map.entrySet()) {
                 settingsObj.put(String.valueOf(entry.getKey()), entry.getValue());
             }
         }
-        settingsObj.put("sandbox", options.sandbox());
+        settingsObj.put("sandbox", mergeSandboxSettings(settingsObj.get("sandbox"), sandboxOptionTree(sandbox)));
 
         try {
             return MAPPER.writeValueAsString(settingsObj);
@@ -813,9 +846,210 @@ public class SubprocessCLITransport implements Transport {
             String content = Files.readString(path, StandardCharsets.UTF_8);
             return (content.startsWith("\uFEFF") ? content.substring(1) : content);
         } catch (IOException | InvalidPathException e) {
+            if (settingsPath.contains("{")) {
+                // Probably malformed inline JSON, which can hold secrets. The
+                // exception quotes it as the file name, so leave out both.
+                throw new CLIConnectionException("Failed to load settings: not valid JSON and not a "
+                        + "readable file (" + e.getClass().getSimpleName() + ")");
+            }
             throw new CLIConnectionException("Failed to load settings: cannot read " + settingsPath
                     + " (" + e.getClass().getSimpleName() + ")", e);
         }
+    }
+
+    /**
+     * Lists in a sandbox block, by dotted path, that the sandbox option adds to
+     * instead of replacing: the settings' entries come first, then the
+     * option's, with repeated strings dropped. The option's value replaces
+     * every other list, since combining an allow-list, {@code excludedCommands}
+     * or an {@code ignoreViolations} entry's list would allow, exempt or hide
+     * more than the option chose.
+     */
+    private static final Set<String> SANDBOX_COMBINED_LISTS = Set.of(
+            "filesystem.denyRead",
+            "filesystem.denyWrite",
+            "network.deniedDomains",
+            "credentials.files",
+            "credentials.envVars");
+
+    /**
+     * Nested objects in a sandbox block that the sandbox option replaces whole
+     * instead of merging key by key. Each describes one ripgrep command or one
+     * certificate and key pair, so mixing halves from two places would run one
+     * side's command with the other side's arguments, or pair one side's
+     * certificate with the other side's key.
+     */
+    private static final Set<String> SANDBOX_REPLACED_WHOLE = Set.of("ripgrep", "network.tlsTerminate");
+
+    /**
+     * The sandbox option as a fresh JSON tree, with every null left out.
+     *
+     * <p>
+     * The records serialize without null components; {@link #withoutNull}
+     * also drops null list entries, which null means "not set" for too. The
+     * tree is built anew on each call, so merging into it never changes the
+     * caller's option.
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> sandboxOptionTree(SandboxSettings sandbox) {
+        Object tree;
+        try {
+            tree = MAPPER.convertValue(sandbox, Object.class);
+        } catch (IllegalArgumentException e) {
+            throw new CLIConnectionException("Failed to serialize sandbox settings: " + e.getMessage(), e);
+        }
+        Object cleaned = withoutNull(tree);
+        return (cleaned instanceof Map<?, ?>) ? (Map<String, Object>) cleaned : new LinkedHashMap<>();
+    }
+
+    /**
+     * Copies a value from the sandbox option, leaving out every null: a null
+     * map value and a null list entry. Mirrors the Python SDK's
+     * {@code _without_none}.
+     */
+    static @Nullable Object withoutNull(@Nullable Object value) {
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> copy = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (entry.getValue() != null) {
+                    copy.put(String.valueOf(entry.getKey()), withoutNull(entry.getValue()));
+                }
+            }
+            return copy;
+        }
+        if (value instanceof List<?> list) {
+            List<Object> copy = new ArrayList<>();
+            for (Object item : list) {
+                if (item != null) {
+                    copy.add(withoutNull(item));
+                }
+            }
+            return copy;
+        }
+        return value;
+    }
+
+    /**
+     * Returns {@code base} followed by {@code option}, dropping repeated
+     * strings. Other entries, such as credential objects, are all kept.
+     */
+    static List<Object> combineSandboxLists(List<?> base, List<?> option) {
+        List<Object> combined = new ArrayList<>();
+        Set<String> seen = new java.util.HashSet<>();
+        List<Object> all = new ArrayList<>(base);
+        all.addAll(option);
+        for (Object entry : all) {
+            if ((entry instanceof String s) && !seen.add(s)) {
+                continue;
+            }
+            combined.add(entry);
+        }
+        return combined;
+    }
+
+    /**
+     * Merges the sandbox option over the settings' {@code sandbox} block.
+     *
+     * <p>
+     * Nested objects merge key by key, except the ones in
+     * {@link #SANDBOX_REPLACED_WHOLE}. Any other key the option sets replaces
+     * the settings' value, except the lists in {@link #SANDBOX_COMBINED_LISTS},
+     * which are combined. Keys the option leaves out keep the settings' value.
+     * A {@code base} that is not an object counts as empty.
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> mergeSandboxBlock(@Nullable Object base, Map<String, Object> option, String path) {
+        Map<String, Object> merged = new LinkedHashMap<>();
+        if (base instanceof Map<?, ?> baseMap) {
+            for (Map.Entry<?, ?> entry : baseMap.entrySet()) {
+                merged.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+        }
+        for (Map.Entry<String, Object> entry : option.entrySet()) {
+            String key = entry.getKey();
+            Object value = entry.getValue();
+            String keyPath = path.isEmpty() ? key : (path + "." + key);
+            Object existing = merged.get(key);
+            if (SANDBOX_COMBINED_LISTS.contains(keyPath)
+                    && (existing instanceof List<?> existingList)
+                    && (value instanceof List<?> valueList)) {
+                merged.put(key, combineSandboxLists(existingList, valueList));
+            } else if ((existing instanceof Map<?, ?>)
+                    && (value instanceof Map<?, ?>)
+                    && !SANDBOX_REPLACED_WHOLE.contains(keyPath)) {
+                merged.put(key, mergeSandboxBlock(existing, (Map<String, Object>) value, keyPath));
+            } else {
+                merged.put(key, value);
+            }
+        }
+        return merged;
+    }
+
+    /**
+     * Combines the settings' {@code sandbox} block with the sandbox option.
+     *
+     * <p>
+     * On top of {@link #mergeSandboxBlock}, two values from the settings are
+     * dropped when the option would otherwise lose its effect:
+     * {@code filesystem.disabled: true}, when the option sets
+     * {@code filesystem} or any {@code credentials.files} entry but not
+     * {@code filesystem.disabled}; and {@code network.httpProxyPort} or
+     * {@code network.socksProxyPort}, when the option sets
+     * {@code network.allowedDomains} (even an empty list), a non-empty
+     * {@code network.deniedDomains} or {@code network.strictAllowlist: true},
+     * but not that port. Mirrors the Python SDK's
+     * {@code _merge_sandbox_settings}.
+     *
+     * @param base   the settings' {@code sandbox} value, parsed for this call
+     *               (so it may be changed); anything but an object counts as
+     *               empty
+     * @param option the sandbox option as a JSON tree, without nulls
+     * @return the merged sandbox block
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> mergeSandboxSettings(@Nullable Object base, Map<String, Object> option) {
+        Map<String, Object> merged = mergeSandboxBlock(base, option, "");
+
+        Object optionFilesystem = option.get("filesystem");
+        Object credentials = option.get("credentials");
+        Object files = (credentials instanceof Map<?, ?> c) ? c.get("files") : null;
+        // Entries with mode "mask" count too: Claude Code denies reads instead
+        // when it can't mask the path, such as a directory, a glob or a binary
+        // file.
+        boolean configuresFilesystem = option.containsKey("filesystem")
+                || ((files instanceof List<?> l) && !l.isEmpty());
+        boolean setsDisabled = (optionFilesystem instanceof Map<?, ?> f) && f.containsKey("disabled");
+        Object mergedFilesystem = merged.get("filesystem");
+        // Claude Code would otherwise turn off filesystem isolation and its
+        // denies.
+        if (configuresFilesystem && !setsDisabled
+                && (mergedFilesystem instanceof Map<?, ?> mf)
+                && Boolean.TRUE.equals(mf.get("disabled"))) {
+            Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) mf);
+            copy.remove("disabled");
+            merged.put("filesystem", copy);
+        }
+
+        Object optionNetwork = option.get("network");
+        Object mergedNetwork = merged.get("network");
+        if ((optionNetwork instanceof Map<?, ?> on) && (mergedNetwork instanceof Map<?, ?> mn)) {
+            Object denied = on.get("deniedDomains");
+            // Traffic to the settings' own proxy would otherwise skip these
+            // lists.
+            if (on.containsKey("allowedDomains")
+                    || ((denied instanceof List<?> d) && !d.isEmpty())
+                    || Boolean.TRUE.equals(on.get("strictAllowlist"))) {
+                Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) mn);
+                for (String port : List.of("httpProxyPort", "socksProxyPort")) {
+                    if (!on.containsKey(port)) {
+                        copy.remove(port);
+                    }
+                }
+                merged.put("network", copy);
+            }
+        }
+
+        return merged;
     }
 
     record McpConfigPayload(Map<String, McpServerConfig> mcpServers) {
@@ -1181,6 +1415,85 @@ public class SubprocessCLITransport implements Transport {
         }
     }
 
+    /**
+     * Returns the text of {@code flag}'s value, as it would be as an argument
+     * of its own.
+     *
+     * <p>
+     * A path gives its file-system text. Null throws: an option that reaches
+     * this point needs a value. A collection, map or array throws too: the CLI
+     * would take its {@code toString()} as the value. Mirrors the Python SDK's
+     * {@code _argument_text}.
+     *
+     * @param flag  the flag the value is for, named in the error
+     * @param value the value
+     * @return the value's text
+     * @throws CLIConnectionException if the value is null or a container
+     */
+    static String argumentText(String flag, @Nullable Object value) {
+        if (value == null) {
+            throw new CLIConnectionException("The value for " + flag + " is null. "
+                    + "Set it to a string or path, or remove the option.");
+        }
+        if ((value instanceof java.util.Collection<?>) || (value instanceof Map<?, ?>)
+                || value.getClass().isArray()) {
+            throw new CLIConnectionException("The value for " + flag + " is a "
+                    + value.getClass().getSimpleName() + ". Set it to a string or path.");
+        }
+        return value.toString();
+    }
+
+    /**
+     * Returns {@code flag} and {@code value} as one {@code --flag=value}
+     * argument.
+     *
+     * <p>
+     * For an option the CLI declares with a value, everything after the first
+     * {@code =} is that value, even when it is empty, begins with dashes or
+     * looks like another option. Mirrors the Python SDK's
+     * {@code _flag_with_value}.
+     *
+     * @param flag  the flag, with its leading dashes
+     * @param value the value
+     * @return the single argument
+     * @throws CLIConnectionException if the value is null or a container
+     */
+    static String flagWithValue(String flag, @Nullable Object value) {
+        return flag + "=" + argumentText(flag, value);
+    }
+
+    /**
+     * Returns an option and its value as one argument or two.
+     *
+     * <p>
+     * A value that begins with {@code -} goes out as one
+     * {@code --flag=value} argument, so the CLI cannot read it as an option.
+     * Any other value goes out as two. A container goes out as its
+     * {@code toString()}. Mirrors the Python SDK's {@code _flag_and_value}.
+     *
+     * @param flag  the flag, with its leading dashes
+     * @param value the value
+     * @return one or two arguments
+     * @throws CLIConnectionException if the value is null
+     */
+    static List<String> flagAndValue(String flag, @Nullable Object value) {
+        if ((value instanceof java.util.Collection<?>) || (value instanceof Map<?, ?>)) {
+            value = value.toString();
+        }
+        String text = argumentText(flag, value);
+        if (text.startsWith("-")) {
+            return List.of(flagWithValue(flag, text));
+        }
+        return List.of(flag, text);
+    }
+
+    /**
+     * Builds the CLI command with its arguments.
+     *
+     * <p>
+     * Option values go out as one {@code --flag=value} argument, except the
+     * fixed {@code stream-json} values and where a comment below says why not.
+     */
     @SuppressWarnings({ "unchecked", "null" })
     List<String> buildCommand() {
         List<String> cmd = new ArrayList<>();
@@ -1191,37 +1504,27 @@ public class SubprocessCLITransport implements Transport {
 
         // System prompt
         if (options.systemPrompt() == null) {
-            cmd.add("--system-prompt");
-            cmd.add("");
+            cmd.add(flagWithValue("--system-prompt", ""));
         } else if (options.systemPrompt() instanceof String sp) {
-            cmd.add("--system-prompt");
-            cmd.add(sp);
+            cmd.add(flagWithValue("--system-prompt", sp));
         } else if (options.systemPrompt() instanceof SystemPromptCustom spCustom) {
-            cmd.add("--system-prompt");
-            cmd.add(spCustom.prompt());
+            cmd.add(flagWithValue("--system-prompt", spCustom.prompt()));
         } else if (options.systemPrompt() instanceof SystemPromptPreset spPreset) {
             if ("preset".equals(spPreset.type()) && (spPreset.append() != null)) {
-                cmd.add("--append-system-prompt");
-                cmd.add(spPreset.append());
+                cmd.add(flagWithValue("--append-system-prompt", spPreset.append()));
             }
         } else if (options.systemPrompt() instanceof SystemPromptFile spFile) {
-            cmd.add("--system-prompt-file");
-            cmd.add(spFile.path());
+            cmd.add(flagWithValue("--system-prompt-file", spFile.path()));
         }
 
         // Tools
         if (options.tools() != null) {
-            cmd.add("--tools");
             if (options.tools() instanceof List<?> tools) {
-                if (((List<?>) tools).isEmpty()) {
-                    cmd.add("");
-                } else {
-                    List<String> toolList = (List<String>) tools;
-                    cmd.add(String.join(",", toolList));
-                }
+                // An empty list gives "--tools=", which disables all tools
+                cmd.add(flagWithValue("--tools", String.join(",", (List<String>) tools)));
             } else {
                 // Preset object - 'claude_code' preset maps to 'default'
-                cmd.add("default");
+                cmd.add(flagWithValue("--tools", "default"));
             }
         }
 
@@ -1230,8 +1533,7 @@ public class SubprocessCLITransport implements Transport {
         List<SettingSource> effectiveSettingSources = skillsDefaults.settingSources();
 
         if (!effectiveAllowedTools.isEmpty()) {
-            cmd.add("--allowedTools");
-            cmd.add(String.join(",", effectiveAllowedTools));
+            cmd.add(flagWithValue("--allowedTools", String.join(",", effectiveAllowedTools)));
         }
 
         // Several flags below are skipped when empty or zero rather than only
@@ -1240,79 +1542,80 @@ public class SubprocessCLITransport implements Transport {
         // (maxBudgetUsd, taskBudget, thinking, effort, resumeDropsTurn,
         // settingSources) keep the null check.
         if ((options.maxTurns() != null) && (options.maxTurns() != 0)) {
-            cmd.add("--max-turns");
-            cmd.add(String.valueOf(options.maxTurns()));
+            cmd.add(flagWithValue("--max-turns", String.valueOf(options.maxTurns())));
         }
 
         if (options.maxBudgetUsd() != null) {
-            cmd.add("--max-budget-usd");
-            cmd.add(String.valueOf(options.maxBudgetUsd()));
+            cmd.add(flagWithValue("--max-budget-usd", String.valueOf(options.maxBudgetUsd())));
         }
 
         if (!options.disallowedTools().isEmpty()) {
-            cmd.add("--disallowedTools");
-            cmd.add(String.join(",", options.disallowedTools()));
+            cmd.add(flagWithValue("--disallowedTools", String.join(",", options.disallowedTools())));
         }
 
         if (options.taskBudget() != null) {
-            cmd.add("--task-budget");
-            cmd.add(String.valueOf(options.taskBudget().total()));
+            cmd.add(flagWithValue("--task-budget", String.valueOf(options.taskBudget().total())));
         }
 
         if (isSet(options.model())) {
-            cmd.add("--model");
-            cmd.add(options.model());
+            cmd.add(flagWithValue("--model", options.model()));
         }
 
         if (isSet(options.fallbackModel())) {
-            cmd.add("--fallback-model");
-            cmd.add(options.fallbackModel());
+            cmd.add(flagWithValue("--fallback-model", options.fallbackModel()));
         }
 
         if (!options.betas().isEmpty()) {
-            cmd.add("--betas");
-            cmd.add(String.join(",", options.betas().stream().map(SdkBeta::getValue).toList()));
+            cmd.add(flagWithValue("--betas",
+                    String.join(",", options.betas().stream().map(SdkBeta::getValue).toList())));
         }
 
         if (isSet(options.permissionPromptToolName())) {
-            cmd.add("--permission-prompt-tool");
-            cmd.add(options.permissionPromptToolName());
+            cmd.add(flagWithValue("--permission-prompt-tool", options.permissionPromptToolName()));
         }
 
         if (options.permissionMode() != null) {
-            cmd.add("--permission-mode");
-            cmd.add(options.permissionMode().getValue());
+            cmd.add(flagWithValue("--permission-mode", options.permissionMode().getValue()));
         }
 
-        if (options.continueConversation()) {
+        // With a sessionStore, the store decides what to continue: a session
+        // it has was already rewritten to --resume before spawn. Otherwise the
+        // store had nothing to continue, so start fresh rather than let the
+        // CLI continue a local transcript the store never saw.
+        if (options.continueConversation() && (options.sessionStore() == null)) {
             cmd.add("--continue");
         }
 
-        // Pass these as --flag=value rather than as two argv tokens. The CLI
-        // declares --resume with an optional value, so in the two-token form a
-        // dash-leading value is not bound to the flag and is instead parsed as
-        // a separate CLI flag -- letting an untrusted value inject arbitrary
-        // flags. The equals form always binds the value to the flag.
+        // The CLI declares --resume with an optional value, so as two arguments
+        // a dash-leading value would not be bound to the flag at all; the
+        // --flag=value form always binds it.
         if (isSet(options.resume())) {
             rejectWindowsCmdMetacharacters("resume", options.resume());
-            cmd.add("--resume=" + options.resume());
+            cmd.add(flagWithValue("--resume", options.resume()));
         }
 
         if (isSet(options.sessionId())) {
             rejectWindowsCmdMetacharacters("sessionId", options.sessionId());
-            cmd.add("--session-id=" + options.sessionId());
+            cmd.add(flagWithValue("--session-id", options.sessionId()));
         }
 
         // Settings and sandbox
         String settingsValue = buildSettingsValue();
         if (isSet(settingsValue)) {
+            // Two arguments: Claude Code 2.0.69 and earlier ignore
+            // "--settings=<value>". A value starting with "-" can only be a file
+            // path, so "./" keeps the same file and stops it being read as an
+            // option.
+            String settingsArg = argumentText("--settings", settingsValue);
+            if (settingsArg.startsWith("-")) {
+                settingsArg = "./" + settingsArg;
+            }
             cmd.add("--settings");
-            cmd.add(settingsValue);
+            cmd.add(settingsArg);
         }
 
         for (Path dir : options.addDirs()) {
-            cmd.add("--add-dir");
-            cmd.add(dir.toString());
+            cmd.add(flagWithValue("--add-dir", dir));
         }
 
         // MCP servers
@@ -1323,15 +1626,20 @@ public class SubprocessCLITransport implements Transport {
                     // Raise rather than drop the flag, as json.dumps does in
                     // the Python SDK: a session without the caller's servers
                     // is not the session they configured.
+                    //
+                    // Two arguments, the flag and then the JSON, as the
+                    // TypeScript SDK sends it. The JSON begins with "{", so the
+                    // CLI cannot read it as an option.
                     cmd.add("--mcp-config");
                     cmd.add(toJson(new McpConfigPayload(mcpServers), "MCP server config"));
                 }
             } else if ((options.mcpServers() instanceof String s) && !s.isEmpty()) {
-                cmd.add("--mcp-config");
-                cmd.add(s);
+                // A file path or JSON string: two arguments like the map form,
+                // except a value that begins with "-" (only a path can), which
+                // is attached so the CLI cannot read it as an option.
+                cmd.addAll(flagAndValue("--mcp-config", s));
             } else if (options.mcpServers() instanceof Path p) {
-                cmd.add("--mcp-config");
-                cmd.add(p.toString());
+                cmd.addAll(flagAndValue("--mcp-config", p));
             }
         }
 
@@ -1351,11 +1659,9 @@ public class SubprocessCLITransport implements Transport {
             cmd.add("--fork-session");
         }
 
-        // Equals form so the value can never be parsed as a separate flag, even
-        // if the CLI's declaration of these options ever changes.
         if (options.resumeSessionAt() != null && !options.resumeSessionAt().isEmpty()) {
             rejectWindowsCmdMetacharacters("resumeSessionAt", options.resumeSessionAt());
-            cmd.add("--resume-session-at=" + options.resumeSessionAt());
+            cmd.add(flagWithValue("--resume-session-at", options.resumeSessionAt()));
         }
 
         // Null check, not emptiness: an empty string is forwarded so the CLI
@@ -1363,7 +1669,7 @@ public class SubprocessCLITransport implements Transport {
         // disarming the guard the caller believes is armed.
         if (options.resumeDropsTurn() != null) {
             rejectWindowsCmdMetacharacters("resumeDropsTurn", options.resumeDropsTurn());
-            cmd.add("--resume-drops-turn=" + options.resumeDropsTurn());
+            cmd.add(flagWithValue("--resume-drops-turn", options.resumeDropsTurn()));
         }
 
         if (options.sessionStore() != null) {
@@ -1378,15 +1684,14 @@ public class SubprocessCLITransport implements Transport {
         // Setting sources — pass even when empty so the CLI knows to disable
         // all filesystem settings (matches Python SDK fix #822).
         if (effectiveSettingSources != null) {
-            cmd.add("--setting-sources=" + String.join(",",
-                    effectiveSettingSources.stream().map(SettingSource::getValue).toList()));
+            cmd.add(flagWithValue("--setting-sources", String.join(",",
+                    effectiveSettingSources.stream().map(SettingSource::getValue).toList())));
         }
 
         // Plugins
         for (ClaudeAgentOptions.SdkPluginConfig plugin : options.plugins()) {
             if ("local".equals(plugin.type())) {
-                cmd.add("--plugin-dir");
-                cmd.add(plugin.path());
+                cmd.add(flagWithValue("--plugin-dir", plugin.path()));
             } else {
                 // As the Python SDK's ValueError: a plugin the caller asked
                 // for is never silently left out.
@@ -1396,22 +1701,22 @@ public class SubprocessCLITransport implements Transport {
 
         // Extra args
         for (Map.Entry<String, @Nullable String> entry : options.extraArgs().entrySet()) {
+            if ("settings".equals(entry.getKey()) && (options.sandbox() != null)) {
+                // buildSettingsValue() handles it; a second --settings flag
+                // would replace its value.
+                continue;
+            }
             String value = entry.getValue();
             if ((value == null) || value.isBlank()) {
                 // Boolean flag without value. Null is the Python SDK's
                 // spelling; blank is the Java one, because Map.of cannot hold
                 // a null.
                 cmd.add("--" + entry.getKey());
-            } else if (value.startsWith("-")) {
-                // In the two-token form a dash-leading value is not bound to its
-                // flag when the CLI declares the option with an optional value —
-                // it parses as a separate flag instead, the same injection the
-                // --resume equals form above closes. The equals form always
-                // binds.
-                cmd.add("--" + entry.getKey() + "=" + value);
             } else {
-                cmd.add("--" + entry.getKey());
-                cmd.add(value);
+                // Two arguments unless dash-leading: extraArgs may name a flag
+                // declared without a value, and the CLI rejects "--flag=value"
+                // for those.
+                cmd.addAll(flagAndValue("--" + entry.getKey(), value));
             }
         }
 
@@ -1421,16 +1726,13 @@ public class SubprocessCLITransport implements Transport {
         if (thinking != null) {
             in.vidyalai.claude.sdk.types.config.ThinkingDisplay display = null;
             if (thinking instanceof ThinkingConfigAdaptive adaptive) {
-                cmd.add("--thinking");
-                cmd.add("adaptive");
+                cmd.add(flagWithValue("--thinking", "adaptive"));
                 display = adaptive.display();
             } else if (thinking instanceof ThinkingConfigEnabled enabled) {
-                cmd.add("--max-thinking-tokens");
-                cmd.add(String.valueOf(enabled.budgetTokens()));
+                cmd.add(flagWithValue("--max-thinking-tokens", String.valueOf(enabled.budgetTokens())));
                 display = enabled.display();
             } else if (thinking instanceof ThinkingConfigDisabled) {
-                cmd.add("--thinking");
-                cmd.add("disabled");
+                cmd.add(flagWithValue("--thinking", "disabled"));
             } else {
                 throw new IllegalStateException(
                         "Unhandled thinking config type: " + thinking.getClass().getName());
@@ -1439,23 +1741,20 @@ public class SubprocessCLITransport implements Transport {
             // disabled case has no display option). Mirrors the Python SDK
             // mypy-narrowed branch.
             if (display != null) {
-                cmd.add("--thinking-display");
-                cmd.add(display.getValue());
+                cmd.add(flagWithValue("--thinking-display", display.getValue()));
             }
         } else {
             @SuppressWarnings("deprecation")
             Integer maxThinkingTokens = options.maxThinkingTokens();
             if (maxThinkingTokens != null) {
-                cmd.add("--max-thinking-tokens");
-                cmd.add(String.valueOf(maxThinkingTokens));
+                cmd.add(flagWithValue("--max-thinking-tokens", String.valueOf(maxThinkingTokens)));
             }
         }
 
         // Add effort level if specified
         String effort = options.effort();
         if (effort != null) {
-            cmd.add("--effort");
-            cmd.add(effort);
+            cmd.add(flagWithValue("--effort", effort));
         }
 
         // Extract schema from output_format structure if provided
@@ -1464,8 +1763,7 @@ public class SubprocessCLITransport implements Transport {
         if ((outputFormat != null) && ("json_schema".equals(outputFormat.get("type")))) {
             Object schema = outputFormat.get("schema");
             if (schema != null) {
-                cmd.add("--json-schema");
-                cmd.add(toJson(schema, "output format JSON schema"));
+                cmd.add(flagWithValue("--json-schema", toJson(schema, "output format JSON schema")));
             }
         }
 
@@ -2078,10 +2376,15 @@ public class SubprocessCLITransport implements Transport {
         ProcessHandle handle = localProcess.toHandle();
         AtomicBoolean interruptedWaiting = new AtomicBoolean();
         if (!waitForExit(localProcess, interruptedWaiting)) {
-            logger.warning("Process did not exit within grace period, sending SIGTERM");
+            // Graceful shutdown timed out: force terminate. Say so, since
+            // nothing else reports that work was stopped. Not if it has exited
+            // meanwhile.
+            if (localProcess.isAlive()) {
+                logger.warning(stoppedRunningCliWarning(localProcess.pid(), closeStepTimeoutMillis));
+            }
             handle.destroy();
             if (!waitForExit(localProcess, interruptedWaiting)) {
-                logger.warning("Process did not terminate after SIGTERM, forcing kill");
+                logger.fine("Process did not terminate after SIGTERM, forcing kill");
                 handle.destroyForcibly();
                 waitForExit(localProcess, interruptedWaiting);
             }
@@ -2137,9 +2440,31 @@ public class SubprocessCLITransport implements Transport {
 
     /**
      * The bound on each step of {@link #close()}: lock, wait, terminate, kill.
-     * Package-private so tests can shorten it.
+     * The wait is how long close() lets the CLI exit on its own once its stdin
+     * is closed, before it sends SIGTERM. Package-private so tests can shorten
+     * it.
      */
     long closeStepTimeoutMillis = TimeUnit.SECONDS.toMillis(5);
+
+    /**
+     * The warning {@link #close()} logs when the CLI was still running after
+     * the grace period and is about to be stopped. Mirrors the Python SDK's.
+     *
+     * @param pid         the CLI's process id
+     * @param graceMillis how long close() waited after closing stdin
+     * @return the warning text
+     */
+    static String stoppedRunningCliWarning(long pid, long graceMillis) {
+        String grace = ((graceMillis % 1000) == 0)
+                ? String.valueOf(graceMillis / 1000)
+                : String.valueOf(graceMillis / 1000.0);
+        return "Claude Code (pid " + pid + ") was still running " + grace + " seconds "
+                + "after its input was closed, so the SDK stopped it. Any unfinished work "
+                + "was lost, such as a reply in progress, a sub-agent or a background shell "
+                + "command. To let background sub-agents finish, read ClaudeSDK.query() to "
+                + "the end, or set ClaudeAgentOptions.waitForBackgroundAgents(true) and read "
+                + "ClaudeSDKClient.receiveResponse() to the end before disconnecting.";
+    }
 
     private static void closeQuietly(@Nullable Closeable closeable) {
         if (closeable == null) {

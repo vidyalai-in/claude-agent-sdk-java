@@ -110,11 +110,27 @@ public final class SessionResume {
      * Apply a {@link MaterializedResume} to {@link ClaudeAgentOptions} —
      * sets {@code CLAUDE_CONFIG_DIR} in {@code env}, sets {@code resume} to
      * the materialized session id, and clears {@code continueConversation}.
+     * Also sets {@code CLAUDE_SECURESTORAGE_CONFIG_DIR} (unless the caller
+     * did) so the CLI still finds its login in the OS credential store.
      */
     public static ClaudeAgentOptions applyMaterializedOptions(
             ClaudeAgentOptions options, MaterializedResume materialized) {
-        Map<String, String> env = new HashMap<>(options.env());
+        AuthEnvironment processEnv = authEnvironment;
+        Map<String, String> optEnv = options.env();
+        Map<String, String> env = new HashMap<>(optEnv);
         env.put("CLAUDE_CONFIG_DIR", materialized.configDir().toString());
+        if (!optEnv.containsKey(SECURE_STORAGE_DIR_ENV)) {
+            // Either variable in options.env beats an inherited one, so an
+            // inherited value can't select a different account's login.
+            if (optEnv.containsKey("CLAUDE_CONFIG_DIR")) {
+                String callerDir = optEnv.get("CLAUDE_CONFIG_DIR");
+                env.put(SECURE_STORAGE_DIR_ENV, (callerDir != null) ? callerDir : "");
+            } else if (processEnv.getenv(SECURE_STORAGE_DIR_ENV) == null) {
+                // "" selects the default entry, used when CLAUDE_CONFIG_DIR is unset.
+                String inherited = processEnv.getenv("CLAUDE_CONFIG_DIR");
+                env.put(SECURE_STORAGE_DIR_ENV, (inherited != null) ? inherited : "");
+            }
+        }
         return options.toBuilder()
                 .env(env)
                 .resume(materialized.resumeSessionId())
@@ -363,7 +379,8 @@ public final class SessionResume {
 
         // macOS default setup keeps OAuth tokens in the Keychain, not a file.
         // Redirecting CLAUDE_CONFIG_DIR changes the Keychain service-name
-        // suffix, so the subprocess's lookup misses and falls back to
+        // suffix, so on CLIs that predate CLAUDE_SECURESTORAGE_CONFIG_DIR
+        // the subprocess's lookup misses and falls back to
         // plainTextStorage at tmpBase/.credentials.json. Populate that file
         // from the parent's Keychain so the resumed subprocess can auth.
         // Skipped when env-based auth or a custom config dir is already in
@@ -403,6 +420,12 @@ public final class SessionResume {
 
     /** Keychain service the CLI stores OAuth credentials under for the default config dir. */
     static final String KEYCHAIN_SERVICE_NAME = "Claude Code-credentials";
+
+    /**
+     * Config dir whose OS credential store entry the CLI uses, when it differs
+     * from {@code CLAUDE_CONFIG_DIR}.
+     */
+    static final String SECURE_STORAGE_DIR_ENV = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
 
     /** Timeout for the {@code security} lookup, as in Python ({@code timeout=5}). */
     static final long KEYCHAIN_TIMEOUT_MS = 5_000L;

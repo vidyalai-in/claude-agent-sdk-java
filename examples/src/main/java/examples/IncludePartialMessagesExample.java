@@ -2,7 +2,7 @@ package examples;
 
 import in.vidyalai.claude.sdk.ClaudeAgentOptions;
 import in.vidyalai.claude.sdk.ClaudeSDKClient;
-import in.vidyalai.claude.sdk.types.config.ThinkingConfigEnabled;
+import in.vidyalai.claude.sdk.types.config.ThinkingConfigAdaptive;
 import in.vidyalai.claude.sdk.types.config.ThinkingDisplay;
 import in.vidyalai.claude.sdk.types.message.Message;
 
@@ -32,12 +32,14 @@ public class IncludePartialMessagesExample {
         // Enable partial message streaming
         ClaudeAgentOptions options = ClaudeAgentOptions.builder()
                 .includePartialMessages(true)
-                .model("claude-sonnet-4-5")
+                .model("claude-sonnet-5-5")
                 .maxTurns(2)
                 // Ask for summarized thinking explicitly. Since CLI 2.1.287
                 // thinking text is omitted unless requested: the
                 // thinking_delta events still arrive, but with empty text.
-                .thinking(new ThinkingConfigEnabled(8000, ThinkingDisplay.SUMMARIZED))
+                // Current models think adaptively (a fixed budget gives no
+                // thinking at all), so the model decides whether to think.
+                .thinking(new ThinkingConfigAdaptive(ThinkingDisplay.SUMMARIZED))
                 .build();
 
         try (ClaudeSDKClient client = new ClaudeSDKClient(options)) {

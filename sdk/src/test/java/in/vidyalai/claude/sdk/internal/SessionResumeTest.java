@@ -532,4 +532,71 @@ class SessionResumeTest {
         }
     }
 
+    // ---------------------------------------------------------------------
+    // applyMaterializedOptions: CLAUDE_SECURESTORAGE_CONFIG_DIR
+    // ---------------------------------------------------------------------
+
+    private static final String SECURE = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
+    private static final String CONFIG = "CLAUDE_CONFIG_DIR";
+
+    static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> secureStorageCases() {
+        return java.util.stream.Stream.of(
+                org.junit.jupiter.params.provider.Arguments.of(Map.of(), Map.of(), ""),
+                org.junit.jupiter.params.provider.Arguments.of(Map.of(), Map.of(CONFIG, "/proc"), "/proc"),
+                org.junit.jupiter.params.provider.Arguments.of(
+                        Map.of(CONFIG, "/opt"), Map.of(CONFIG, "/proc"), "/opt"),
+                // A value the caller set wins, even when empty.
+                org.junit.jupiter.params.provider.Arguments.of(
+                        Map.of(CONFIG, "/opt", SECURE, ""), Map.of(), ""),
+                // options.env beats anything inherited.
+                org.junit.jupiter.params.provider.Arguments.of(
+                        Map.of(CONFIG, "/opt"), Map.of(SECURE, "/proc"), "/opt"),
+                org.junit.jupiter.params.provider.Arguments.of(
+                        Map.of(CONFIG, ""), Map.of(SECURE, "/proc"), ""),
+                org.junit.jupiter.params.provider.Arguments.of(
+                        Map.of(SECURE, "/opt"), Map.of(SECURE, "/proc"), "/opt"),
+                // Left out of env so the subprocess inherits the caller's value.
+                org.junit.jupiter.params.provider.Arguments.of(Map.of(), Map.of(SECURE, "/proc"), null),
+                org.junit.jupiter.params.provider.Arguments.of(Map.of(), Map.of(SECURE, ""), null),
+                org.junit.jupiter.params.provider.Arguments.of(
+                        Map.of(), Map.of(CONFIG, "/opt", SECURE, "/proc"), null));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.MethodSource("secureStorageCases")
+    void secureStorageDirPointsAtCallerConfigDir(
+            Map<String, String> optEnv, Map<String, String> processEnv, String expected,
+            @TempDir Path tmp) {
+        SessionResume.AuthEnvironment system = SessionResume.SYSTEM_AUTH_ENVIRONMENT;
+        SessionResume.setAuthEnvironment(new SessionResume.AuthEnvironment() {
+            @Override
+            public @org.jspecify.annotations.Nullable String getenv(String name) {
+                return processEnv.get(name);
+            }
+
+            @Override
+            public Path homeDir() {
+                return system.homeDir();
+            }
+
+            @Override
+            public boolean isMacOs() {
+                return false;
+            }
+
+            @Override
+            public SessionResume.@org.jspecify.annotations.Nullable CommandResult run(
+                    List<String> command, long timeoutMs) {
+                return null;
+            }
+        });
+        MaterializedResume materialized = new MaterializedResume(tmp, UUID.randomUUID().toString());
+
+        Map<String, String> env = SessionResume.applyMaterializedOptions(
+                ClaudeAgentOptions.builder().env(optEnv).build(), materialized).env();
+
+        assertThat(env).containsEntry(CONFIG, tmp.toString());
+        assertThat(env.get(SECURE)).isEqualTo(expected);
+    }
+
 }

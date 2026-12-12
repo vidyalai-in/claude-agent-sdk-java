@@ -1,8 +1,8 @@
 # Claude Agent SDK: Python vs Java - Feature Parity Analysis
 
-**Analysis Date:** 2026-11-17 (sync to v0.2.183; full side-by-side audit on 2026-11-16)
-**Java SDK Version:** 0.2.8
-**Python SDK Version:** [0.2.183](https://github.com/anthropics/claude-agent-sdk-python/commit/8ed58affbee28a201bb5aeb34afcd513415acac5) (latest, plus #1502 after the release)
+**Analysis Date:** 2026-12-12 (sync to v0.2.192; full side-by-side audit on 2026-11-16)
+**Java SDK Version:** 0.2.9
+**Python SDK Version:** [0.2.192](https://github.com/anthropics/claude-agent-sdk-python/commit/fbab8c5abe4a66b2059db7210ac15158f542d6b6) (latest, plus #1620, #1626 and #1635 merged after the release)
 **Status:** ✅ **Feature parity, verified by a full code audit on 2026-11-16** (deliberate differences listed in §7)
 
 > **What "parity" means here.** Each sync ports the Python commits made since the previous sync, so on its own it cannot catch a gap an earlier sync missed. On 2026-11-16 (Java 0.2.6) the current code of both SDKs was compared side by side, area by area: control protocol, transport and options, message parsing, hook/permission/config types, SDK MCP servers, local sessions, and SessionStore. Every difference found was either fixed (see the 0.2.6 entry in `CHANGELOG.md`) or is listed under *Deliberate differences found by the 0.2.6 audit* in §7. The percentages below mean "nothing known to be missing", not "every line re-verified on every sync".
@@ -13,7 +13,20 @@
 
 The **Java SDK has achieved and maintains 100% feature parity** with the Python SDK. All core functionality, types, examples, and features have been successfully implemented. The Java implementation uses idiomatic Java patterns (sealed interfaces, records, builders, virtual threads) while maintaining full compatibility with the Python SDK's capabilities.
 
-**Recent Python SDK Updates (v0.1.22-0.2.183):** Since the initial parity analysis on 2026-01-22, the Python SDK has been updated from v0.1.21 to v0.2.183. These updates include:
+**Recent Python SDK Updates (v0.1.22-0.2.192):** Since the initial parity analysis on 2026-01-22, the Python SDK has been updated from v0.1.21 to v0.2.192. These updates include:
+- **v0.2.184-0.2.192 + #1620, #1626, #1635** - Ten SDK-facing changes. The rest is bundled-CLI bumps (2.1.327 → 2.1.346, N/A), an approvals policy (#1628) and the e2e/example model move to `claude-sonnet-5-5` (#1453, mirrored in `IncludePartialMessagesExample` and `MultiTurnConversation`). `test_include_partial_messages.py` also switched to adaptive thinking, and `IncludePartialMessagesExample` follows it with `ThinkingConfigAdaptive(SUMMARIZED)`: run live on CLI 2.1.346, `claude-sonnet-5-5` streamed no thinking at all with `ThinkingConfigEnabled(8000, SUMMARIZED)` and did with adaptive. Ported to Java:
+  - **`--flag=value`** (#1501). `SubprocessCLITransport.argumentText`/`flagWithValue`/`flagAndValue` port `_argument_text`/`_flag_with_value`/`_flag_and_value`, and `buildCommand()` sends every option as Python does. `--settings` stays two arguments (dash-leading → `./` prefix), the `--mcp-config` JSON stays two arguments, `extraArgs` uses `flagAndValue`, and the `stream-json` values are unchanged. A null value Java can reach (`SystemPromptCustom.prompt`, `SystemPromptFile.path`, a plugin path) throws `CLIConnectionException` naming the flag. The Windows batch-CLI argv sweep names the flag inside a `--flag=value` argument.
+  - **Sandbox merge** (#1500). `buildSettingsValue()` ports `_merge_sandbox_settings` on the JSON tree (the option is converted with the NON_NULL mapper and null list entries are dropped, matching `_without_none`), including the combined lists, the replace-whole blocks, the `filesystem.disabled` and proxy-port drops, and `extraArgs` `"settings"` as a fallback that is never sent twice. New records: `SandboxTlsTerminateConfig`, `SandboxFilesystemConfig`, `SandboxCredentialsConfig`, `SandboxCredentialFileEntry`, `SandboxCredentialEnvVarEntry`, `SandboxAwsPair`, `SandboxSigv4Config`, `SandboxRipgrepConfig`. The `Literal`s are the enums `SandboxCredentialMode`, `SandboxExtractNoMatch`, `SandboxCredentialDecode` and `SandboxSigv4Handling`. New fields go at the end of `SandboxSettings`/`SandboxNetworkConfig`; every old constructor is kept and both records get a `builder()`. *Difference:* the TypedDict's `Required` keys (credential `path`/`name` + `mode`, both AWS key variables, ripgrep `command`) are null-checked in the record constructors.
+  - **`--continue` only without a `sessionStore`** (#1388). `ContinueWithEmptyStoreTest` ports the client-level `test_connect_continue_with_nothing_in_store_starts_fresh` (empty store and sidechain-only store) through `ClaudeSDKClient.connect()`.
+  - **Close warning** (#1620, transport part). `close()` logs one WARNING before SIGTERM when the CLI is still alive after the grace period, and none if it has already exited. It names the actual grace period, not a fixed 5 s. The follow-up "forcing kill" line is now FINE, as Python logs nothing there.
+  - **Blank deny** (#1504). `QueryHandler` sends `Permission to use <tool> has been denied.` for a null, empty or whitespace message. Whitespace is checked per code point to match `str.isspace`.
+  - **Long-path project dirs** (#1503). `Sessions.findProjectDir` returns a prefix match only when `dirBelongsToProject` finds a session recording the path (`readSessionProjectPath`: the last top-level `relocated` stamp, else the first top-level `cwd`, read line by line past the head window). `listSessionsForProject`'s worktree scan now resolves each worktree through `findProjectDir`. `SessionsParityTest`'s old Windows case-folding worktree test is replaced by a case-folding test of the prefix candidates, since the exact lookup now goes through the file system.
+  - **Secure-storage login on store resume** (#1621). `SessionResume.applyMaterializedOptions` sets `CLAUDE_SECURESTORAGE_CONFIG_DIR` by Python's precedence; the inherited env is read through the existing `AuthEnvironment` seam.
+  - **Resumed deferred tool call** (#1602). `streamInput` encodes and tracks a prompt before reopening the run, and with no prompt written waits for the run end when `cliHasRunUnderWay()` (latest session state, else the initialize response's `resumes_deferred_tool`/`session_state`). `waitsWithoutPrompt` lets `idle` end that run. *N/A:* Python's automatic `--await-initialize` applies only to its bundled CLI; Java users can pass `extraArgs` `"await-initialize"` → null.
+  - **`waitForBackgroundAgents`** (#1620). `QueryHandler` gains `readUntilIdle`, `trackPrompt`, prompt accounting (`accountResult`, finished-prompt notes from `command_lifecycle`), `receiveFrame(deadline, stop)` (a `Condition` on the queue lock, so a frame arriving at the deadline is never lost), `consumedSessionState`, `interrupted` and the frame predicates. `ClaudeSDKClient.receiveResponse()` uses an `UntilIdleIterator` that ports `_receive_until_idle`; its post-message logic runs at the next `hasNext()`, as a Python generator resumes. `ClaudeSDK.query()` ignores the option.
+  - **`askWhenAutoModeCannotCheck`** (#1626) → `ClaudeAgentOptions.askWhenAutoModeCannotCheck(boolean)` (initialize `askWhenAutoModeCannotCheck`) and `ToolPermissionContext.autoModeUnchecked()` (set only by a JSON `true`). The old constructors of `ToolPermissionContext`, `SDKControlPermissionRequest` and `SDKControlInitializeRequest` are kept.
+  - **`disconnect()` inside the loop** (#1635). Java already ended cleanly; the tests are ported for both iterators.
+  - *Tests.* `TransportFlagValueTest` (#1501: the dash-leading matrix, value types, settings form), `TransportSandboxMergeTest` (all of `test_transport_sandbox.py` plus the `extraArgs` cases), `SandboxTypesTest`, `SessionsLongPathTest` (all 15 #1503 cases; the worktree ones use real git repos where Python monkeypatches), the `SessionResumeTest` secure-storage matrix, `PermissionAnswersAndInitializeTest`, `ResumeDeferredToolTest`, `QueryHandlerReadUntilIdleTest`, and `ReceiveResponseBackgroundTest` (64 cases, including #1635). The existing transport tests were updated to the new argument shapes. Not ported: str-Enum/bytes/PathLike/container value cases (Java's options are typed), the `--await-initialize` bundled-CLI tests, `test_message_send_stream.py` (anyio's `_NotifyingSendStream` has no Java counterpart; its no-frame-lost behavior is covered in `QueryHandlerReadUntilIdleTest`), trio parametrizations, and the client prompt-stream `connect()` form (Java's client has none).
 - **v0.2.183 + #1502** - One SDK-facing change, merged after the release; v0.2.183 itself bumps the bundled CLI to 2.1.326 (N/A: Java uses the installed CLI). Ported to Java:
   - **Permission updates are sent in the shape Claude Code accepts** (#1502). Claude Code checks every update in a `canUseTool` allow against its schema and ignores the whole list when one does not fit. `PermissionUpdate.toMap()` now sends `"session"` when `destination` is `null`, and throws `IllegalArgumentException` (Python: `ValueError`) when a field the type needs is `null`: `rules`/`behavior` for the three rules types, `mode` for `setMode`, `directories` for the two directory types. A `null` `ruleContent` was already left out in Java. `QueryHandler.permissionUpdatesToWire` ports `_permission_updates_to_wire`: if any update cannot be sent, none are, a WARNING names its index and the reason, and the call is still allowed. Python's unknown-`type` error is N/A, because `PermissionUpdateType` is an enum.
     - *Java-side follow-through.* `PermissionUpdate.removeRules(rules, destination)` had no `behavior` parameter, so every list that contained one was ignored by the CLI. The new `removeRules(rules, behavior, destination)` matches Python's field set. The old overload is deprecated for removal, and an update built with it now fails `toMap()`, as Python's `PermissionUpdate(type="removeRules")` without a behavior does.
@@ -459,12 +472,16 @@ All features from Python SDK v0.1.49 and earlier were already implemented. This 
 | SDK config | `McpSdkServerConfig` | `McpSdkServerConfig` class | ✅ |
 | SDK tool | `SdkMcpTool[T]` generic | `SdkMcpTool<T>` generic | ✅ |
 
-### Sandbox Types (3 types)
+### Sandbox Types (11 types)
 
 | Type | Python | Java | Status |
 |------|--------|------|--------|
 | Sandbox settings | `SandboxSettings` TypedDict | `SandboxSettings` class | ✅ |
 | Network config | `SandboxNetworkConfig` TypedDict | `SandboxNetworkConfig` class | ✅ |
+| TLS termination | `SandboxTlsTerminateConfig` TypedDict | `SandboxTlsTerminateConfig` record | ✅ |
+| Filesystem | `SandboxFilesystemConfig` TypedDict | `SandboxFilesystemConfig` record | ✅ |
+| Credentials | `SandboxCredentialsConfig`, `SandboxCredentialFileEntry`, `SandboxCredentialEnvVarEntry`, `SandboxAwsPair`, `SandboxSigv4Config` TypedDicts | Records of the same names, `Literal`s as enums | ✅ |
+| Ripgrep | `SandboxRipgrepConfig` TypedDict | `SandboxRipgrepConfig` record | ✅ |
 | Ignore violations | `SandboxIgnoreViolations` alias for `dict[str, list[str]]` | `SandboxIgnoreViolations` record serialized as the bare map | ✅ |
 
 ### Exception Types (7 exceptions)
@@ -525,7 +542,7 @@ All 37+ configuration options are implemented with 100% parity:
 | **Model selection** (3 options) | ✅ | ✅ | ✅ |
 | **Thinking configuration** (2 options) | ✅ | ✅ | ✅ |
 | **MCP servers** (1 option) | ✅ | ✅ | ✅ |
-| **Permission control** (3 options) | ✅ | ✅ | ✅ |
+| **Permission control** (4 options, incl. `askWhenAutoModeCannotCheck`) | ✅ | ✅ | ✅ |
 | **Session management** (5 options, incl. `resumeSessionAt` / `resumeDropsTurn`) | ✅ | ✅ | ✅ |
 | **Resource limits** (4 options) | ✅ | ✅ | ✅ |
 | **Environment** (5 options, incl. `clientApp`) | ✅ | ✅ | ✅ |
@@ -533,7 +550,7 @@ All 37+ configuration options are implemented with 100% parity:
 | **Agents** (1 option) | ✅ | ✅ | ✅ |
 | **Sandbox** (1 option) | ✅ | ✅ | ✅ |
 | **Plugins** (1 option) | ✅ | ✅ | ✅ |
-| **Advanced features** (7 options, incl. `forwardSubagentText`, `verbatimPrompts`) | ✅ | ✅ | ✅ |
+| **Advanced features** (8 options, incl. `forwardSubagentText`, `verbatimPrompts`, `waitForBackgroundAgents`) | ✅ | ✅ | ✅ |
 | **Callbacks** (1 option) | ✅ | ✅ | ✅ |
 
 **Total: 40+ configuration options - 100% parity**
@@ -974,12 +991,12 @@ All previously identified gaps have been closed:
 
 **Status: COMPLETE & MAINTAINED** ✅
 
-The Java SDK is a high-quality, feature-complete port that maintains full compatibility with the Python SDK's capabilities (v0.2.183) while following Java best practices and idioms. Regular verification ensures continued parity as both SDKs evolve.
+The Java SDK is a high-quality, feature-complete port that maintains full compatibility with the Python SDK's capabilities (v0.2.192) while following Java best practices and idioms. Regular verification ensures continued parity as both SDKs evolve.
 
 ---
 
 **Initial Analysis:** 2026-01-22
-**Latest Verification:** 2026-11-17
-**Python SDK Version:** 0.2.183 plus #1502, merged after the release (commit 8ed58affbee28a201bb5aeb34afcd513415acac5)
-**Java SDK Version:** 0.2.8
+**Latest Verification:** 2026-12-12
+**Python SDK Version:** 0.2.192 plus #1620, #1626 and #1635, merged after the release (commit fbab8c5abe4a66b2059db7210ac15158f542d6b6)
+**Java SDK Version:** 0.2.9
 **Status:** ✅ 100% Feature Parity Maintained
