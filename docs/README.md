@@ -41,6 +41,9 @@ The Claude Agent SDK for Java is a comprehensive library for integrating Claude 
   - Control methods
   - Session management
   - Thread safety
+  - `waitForBackgroundAgents` — `receiveResponse()` reads on until Claude is idle, yielding the turns background sub-agents trigger
+  - `disconnect()` from inside a `receiveResponse()` loop ends it without an error
+  - The warning `close()` logs when it has to stop a CLI that is still running
   - Complete examples
 
 - **[Configuration Options](./feature-configuration-options.md)** - Complete guide to ClaudeAgentOptions builder
@@ -51,6 +54,8 @@ The Claude Agent SDK for Java is a comprehensive library for integrating Claude 
   - Model configuration
   - Environment variables, and the ones the SDK sets itself
   - `verbatimPrompts` — deliver prompts without `@path` expansion or slash commands
+  - Sandbox settings: filesystem rules, credential injection (files, env vars, AWS pairs, SigV4), ripgrep, TLS termination, strict allowlist; `builder()` on `SandboxSettings` and `SandboxNetworkConfig`
+  - The `sandbox` option merged key by key into the `sandbox` block of `settings`
   - Hooks and callbacks
   - Complete examples for common patterns
 
@@ -62,6 +67,7 @@ The Claude Agent SDK for Java is a comprehensive library for integrating Claude 
   - DeferredToolUse on ResultMessage; `apiErrorStatus` HTTP status field
   - ConversationResetMessage — the conversation was replaced mid-session (e.g. `/clear`)
   - Message origin — telling your own turns from session-injected ones
+  - Several `ResultMessage`s in one `receiveResponse()` with `waitForBackgroundAgents`
   - Content blocks (Text, Thinking, ToolUse, ToolResult)
   - Pattern matching
   - Examples and best practices
@@ -99,6 +105,7 @@ The Claude Agent SDK for Java is a comprehensive library for integrating Claude 
   - Truncating resume (`resumeSessionAt` / `resumeDropsTurn`) — rewind safely to an earlier point
   - SDKSessionInfo (with tag, createdAt, nullable fileSize) and SessionMessage types
   - Pagination with offset and worktree support
+  - How a directory's sessions are found, including paths over 200 characters (a hash-suffixed directory is used only when its sessions record this path)
 
 - **[Session Store](./feature-session-store.md)** - Mirror transcripts to S3 / Postgres / Redis / custom backends
   - `SessionStore` adapter protocol with sync + async (`CompletableFuture`) variants
@@ -108,7 +115,8 @@ The Claude Agent SDK for Java is a comprehensive library for integrating Claude 
   - Mutation APIs: `renameSessionViaStore`, `tagSessionViaStore`, `deleteSessionViaStore`, `forkSessionViaStore`
   - `importSessionToStore` for local→store replay; `MirrorErrorMessage` for non-fatal append failures
   - Public `SessionStoreConformance` test harness (14 contracts, framework-agnostic)
-  - Resume from a store (subprocess gets a temp `CLAUDE_CONFIG_DIR`); transcript mirror batcher
+  - Resume from a store (subprocess gets a temp `CLAUDE_CONFIG_DIR`, and keeps the OS credential-store login through `CLAUDE_SECURESTORAGE_CONFIG_DIR`); transcript mirror batcher
+  - `continueConversation` with a store that has nothing to continue starts a fresh session (`--continue` is never passed with a store)
 
 - **[Skills](./feature-skills.md)** - Top-level `skills` option for the main session
   - Three modes: `skillsAll()`, `skills(List)`, `skills(List.of())`
@@ -136,7 +144,7 @@ The Claude Agent SDK for Java is a comprehensive library for integrating Claude 
   - `HookOutput.Builder.extraField(...)` for output keys the builder does not model
   - All 21 hook-specific output types (e.g. a Stop hook's `additionalContext` keeps the model going)
   - PostToolUse `updatedToolOutput` (replace any tool's output) and `updatedMCPToolOutput`
-  - `PermissionDecision.DEFER` + `DeferredToolUse` on ResultMessage
+  - `PermissionDecision.DEFER` + `DeferredToolUse` on ResultMessage; a resumed deferred tool call reaches your hooks and `canUseTool`
   - `includeHookEvents` + HookEventMessage stream
   - Examples for common use cases
 
@@ -145,10 +153,13 @@ The Claude Agent SDK for Java is a comprehensive library for integrating Claude 
   - Custom permission callbacks (fire only on `"ask"` decisions)
   - Shadowing, and keeping a callback deterministic with `settingSources(List.of())`
   - Enriched `ToolPermissionContext` (`title`, `displayName`, `description`, `decisionReason`, `blockedPath`)
+  - `askWhenAutoModeCannotCheck` and `ToolPermissionContext.autoModeUnchecked()` — auto mode's refusals go to `canUseTool` when its safety check is unavailable
+  - A deny with a blank message is sent as `Permission to use <tool> has been denied.`
   - Path-based, time-based, and user confirmation examples
 
 - **[Streaming Events](./feature-streaming-events.md)** - Real-time partial message updates
   - Enabling streaming
+  - Streaming thinking (summarized adaptive thinking)
   - Processing stream events
   - UI integration examples
 
@@ -157,6 +168,7 @@ The Claude Agent SDK for Java is a comprehensive library for integrating Claude 
   - Default implementation
   - Custom transport example
   - Windows batch-script refusal, and the explicit opt-in for npm `claude.cmd` deployments
+  - Option values passed as one `--flag=value` argument (`--settings` and some others stay two)
 
 - **[Plugin System](./feature-plugin-system.md)** - Loading Claude Code plugins
   - `SdkPluginConfig.local(path)` → `--plugin-dir`

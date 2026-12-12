@@ -213,6 +213,8 @@ record ResultMessage(
 }
 ```
 
+One `ResultMessage` ends each turn. `ClaudeSDKClient.receiveResponse()` normally stops after the first one, but with `ClaudeAgentOptions.waitForBackgroundAgents(true)` (since 0.2.9) it keeps reading while Claude Code reports it is busy, for example while a background sub-agent runs, so one response can yield several: the result of your turn, then one for each turn Claude runs when that background work finishes. Use `origin` and `userMessageUuid` / `userMessageUuids` (below) to tell them apart.
+
 When a run ends in a terminal error result the CLI also exits non-zero, and the SDK reports that as a [`ResultException`](./api-exceptions.md#resultexception) carrying the same payload as this message — see that page for which API surfaces it and which do not.
 
 **Parsing note on `errors`:** the CLI sends a list of strings here. A bare string is tolerated and kept as a single-element list, and any other shape is ignored rather than rejecting the whole result frame; the Python SDK performs no type check on this field at all, so a malformed value must not cost the caller the entire result.
@@ -224,7 +226,7 @@ Backwards-compatible constructors are also available for code that does not need
 - **`userMessageUuid`** is the `uuid` of the user message that started this turn (the last one, if several were merged to start it). On an injected turn it is the last user message taken in while the turn was running.
 - **`userMessageUuids`** lists the `uuid` of every user message the turn took in, in order: those that started it, then any sent while it was running. The CLI lists at most 64, so a uuid missing from a full list may still have been taken in. It can be empty on an interrupted turn, which stays distinct from `null`.
 
-Both cover only messages sent as maps with a top-level `uuid` string; prompts passed as a plain string have none. Use a new uuid for every message, as the CLI can skip one whose uuid it has already seen. Both are null when the turn took in no such message, and on older CLIs; `userMessageUuids` is also null on some error results and on CLIs that report only `userMessageUuid`. They are set on error results too, so check `isError` and `terminalReason` before treating your prompt as answered. Non-string entries in the list are dropped rather than failing the frame. See [Matching a result to your prompt](#matching-a-result-to-your-prompt).
+Both cover only messages sent as maps with a top-level `uuid` string; prompts passed as a plain string have none, unless the client has `ClaudeAgentOptions.waitForBackgroundAgents(true)` set: since 0.2.9 it then sends every prompt with a `uuid`, keeping a non-empty string `uuid` already on the message map and generating one otherwise, so the SDK can match results to prompts. Use a new uuid for every message, as the CLI can skip one whose uuid it has already seen. Both are null when the turn took in no such message, and on older CLIs; `userMessageUuids` is also null on some error results and on CLIs that report only `userMessageUuid`. They are set on error results too, so check `isError` and `terminalReason` before treating your prompt as answered. Non-string entries in the list are dropped rather than failing the frame. See [Matching a result to your prompt](#matching-a-result-to-your-prompt).
 
 ### terminalReason
 
@@ -564,7 +566,11 @@ if (myUuid.equals(result.userMessageUuid()) || uuids.contains(myUuid)) {
 ```
 
 Read with `receiveMessages()`: `receiveResponse()` stops at the first result,
-which can be an injected turn's. Prompts sent as a plain string carry no uuid;
+which can be an injected turn's. With `waitForBackgroundAgents(true)` it reads
+on past that result until Claude Code is idle, so a `receiveResponse()` loop
+sees the later turns' results as well. Prompts sent as a plain string carry no
+uuid you can match (with `waitForBackgroundAgents` the SDK generates one, but
+`query(String)` returns nothing, so your code never sees it);
 for those, `origin` being null or `HUMAN` is only a best effort.
 `MessageOriginExample` sends a prompt this way and checks for its uuid on the
 result.

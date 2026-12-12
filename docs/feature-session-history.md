@@ -174,7 +174,18 @@ List<SDKSessionInfo> recent = ClaudeSDK.listSessions(
 );
 ```
 
-`includeWorktrees = true` runs `git worktree list` and includes sessions from all worktrees of the repository. A project directory is matched to a worktree by its exact name, so `/root/project` does not pick up the sessions of `/root/project-foo`. Prefix matching is used only for paths long enough that the CLI truncates the directory name and appends a hash.
+`includeWorktrees = true` runs `git worktree list` and includes sessions from all worktrees of the repository. The directory itself and each worktree are resolved to a project directory the same way a single-session lookup resolves them (see [How a directory's sessions are found](#how-a-directorys-sessions-are-found)), so `/root/project` does not pick up the sessions of `/root/project-foo`, and every session the listing returns can also be read, renamed, tagged and deleted. A project directory reached from two paths is read once.
+
+### How a directory's sessions are found
+
+The CLI stores a directory's sessions under `~/.claude/projects/<sanitized path>/`, where the sanitized path is the canonical path with every character other than `A-Z`, `a-z` and `0-9` replaced by `-`. When that name is longer than 200 characters, the CLI keeps the first 200 and appends `-` plus a hash of the full path.
+
+The SDK computes the same name and uses that directory when it exists. For a path of 200 sanitized characters or fewer, a missing directory means the path has no sessions. For a longer path the hash can differ from the CLI's (older CLI builds used a different hash function), so the SDK then looks at the directories whose names start with the same 200-character prefix plus `-`. Two long paths can share that prefix, so since 0.2.9 a candidate is used only if at least one of its sessions recorded this path:
+
+- the `relocatedCwd` of the last top-level `relocated` entry in the last 64 KB of the file (the CLI's `/cd` writes one and keeps the old `cwd` on earlier entries), or else
+- the first top-level `cwd` in the file.
+
+Paths are compared in their full sanitized form, and case-insensitively on Windows. Only top-level fields count: a tool input or result nested in an entry can carry a `cwd` key of its own. A candidate with no recorded path does not match, and when none matches the directory has no sessions. Candidates are tried in sorted name order. Before 0.2.9 the first directory with the prefix was taken, so `listSessions`, `getSessionInfo`, `getSessionMessages`, the subagent reads, `renameSession`, `tagSession`, `deleteSession` and `forkSession`, when given a directory, could read or change a sibling project's sessions. All of them now resolve the directory, and each of its worktrees, this way.
 
 ### With offset pagination
 

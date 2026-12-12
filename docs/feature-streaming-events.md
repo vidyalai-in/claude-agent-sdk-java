@@ -18,10 +18,15 @@ var options = ClaudeAgentOptions.builder()
 
 ```java
 record StreamEvent(
-    String eventType,
-    @Nullable Object delta,
-    @Nullable Object data
-) implements Message
+    String uuid,
+    String sessionId,
+    Map<String, Object> event,                 // the raw Anthropic API stream event
+    @Nullable String parentToolUseId,
+    @Nullable String userMessageUuid,
+    @Nullable List<String> userMessageUuids
+) implements Message {
+    String eventType();  // event.get("type"), e.g. "content_block_delta"
+}
 ```
 
 ## Event Types
@@ -35,6 +40,18 @@ record StreamEvent(
 - `"message_start"` - Message generation begins
 - `"message_delta"` - Message metadata update
 - `"message_stop"` - Message generation complete
+
+### Streaming thinking
+
+Thinking arrives as `content_block_delta` events whose `delta` has type `thinking_delta`. Since CLI 2.1.287 the thinking text is left out unless you ask for it: the `thinking_delta` events still arrive, but with empty text. Ask for summarized thinking through the `thinking` option. Current models think adaptively, and a fixed budget (`ThinkingConfigEnabled`) can give no thinking at all, so `IncludePartialMessagesExample` uses adaptive thinking (since 0.2.9) and lets the model decide whether to think:
+
+```java
+var options = ClaudeAgentOptions.builder()
+    .includePartialMessages(true)
+    .model("claude-sonnet-5-5")
+    .thinking(new ThinkingConfigAdaptive(ThinkingDisplay.SUMMARIZED))
+    .build();
+```
 
 ## Processing Stream Events
 
@@ -77,7 +94,7 @@ public class StreamingExample {
     public static void main(String[] args) {
         var options = ClaudeAgentOptions.builder()
             .includePartialMessages(true)
-            .model("claude-sonnet-4-5")
+            .model("claude-sonnet-5-5")
             .build();
 
         try (var client = ClaudeSDK.createClient(options)) {
@@ -104,7 +121,7 @@ public class StreamingExample {
                     
                     case ResultMessage result -> {
                         System.out.println("\n\nComplete!");
-                        System.out.println("Tokens: " + result.usageOutput());
+                        System.out.println("Usage: " + result.usage());
                         return;  // Done
                     }
                     
@@ -168,3 +185,4 @@ while (messages.hasNext()) {
 - [Configuration Options](./feature-configuration-options.md#advanced-features) - includePartialMessages
 - [Message Types](./feature-message-types.md#streamevent) - StreamEvent details
 - [Streaming Events Example](../examples/src/main/java/examples/StreamingEvents.java)
+- [Partial Messages Example](../examples/src/main/java/examples/IncludePartialMessagesExample.java) - partial messages with summarized adaptive thinking

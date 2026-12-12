@@ -70,6 +70,12 @@ message's run has ended (see [When the query returns](#when-the-query-returns)).
 With `verbatimPrompts(true)`, each message is written with `client_composed: true`,
 on a copy; your maps are not modified.
 
+An empty stream is how you resume a session whose tool call a hook deferred:
+since 0.2.9, when the stream ends without a prompt but the CLI reports a run
+under way (such as the deferred call it reruns on resume), stdin stays open
+until that run ends, so your hooks and `canUseTool` are asked about the call.
+See [Hooks → Resuming a deferred call](./feature-hooks.md#resuming-a-deferred-call).
+
 ### query(..., Transport transport)
 
 ```java
@@ -98,6 +104,17 @@ background subagent wakes — so the SDK keeps stdin open until the run ends:
 - or, while the CLI keeps reporting `running`, after
   `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (default 10 minutes, `0` = no limit)
   pass with no new turn.
+
+With an empty prompt stream and any of those configured, stdin closes at once
+unless the CLI reports a run under way; then any `idle` ends the wait, result
+or not (since 0.2.9).
+
+`ClaudeAgentOptions.waitForBackgroundAgents` has no effect here: it changes
+only `ClaudeSDKClient.receiveResponse()`. Reading a `query(...)` to the end is
+what lets background sub-agents finish. If Claude Code is still running when the
+SDK has to close it (5 seconds after stdin is closed), for example because the
+query was interrupted, it is stopped and, since 0.2.9, a `WARNING` is logged
+saying that unfinished work was lost.
 
 See [Architecture → Stdin Lifecycle](./architecture.md#stdin-lifecycle-and-the-end-of-a-run)
 and [Agents → Background subagents and callbacks](./feature-agents.md#background-subagents-and-callbacks).
@@ -133,7 +150,8 @@ the collected messages, read it from the cause, which is a
 
 The streaming APIs on [`ClaudeSDKClient`](./api-claude-sdk-client.md) never
 needed this exception at all: they hand each message over as it arrives, and
-`receiveResponse()` stops at the `ResultMessage` — check its `isError()` and
+`receiveResponse()` stops at the `ResultMessage` (or, with
+`waitForBackgroundAgents(true)`, can yield several) — check its `isError()` and
 `subtype()` directly. See
 [Exceptions](./api-exceptions.md#queryfailedexception).
 

@@ -364,7 +364,7 @@ When `options.sessionStore` is set together with `options.resume` (or `options.c
 2. Writes the entries to a temporary directory laid out exactly like `~/.claude/`.
 3. Seeds the temp dir from your real config dir so the subprocess can authenticate and behave as it normally would — `.credentials.json` (with `refreshToken` redacted), `.claude.json`, and your user `settings.json` / `cowork_settings.json`. See [What gets seeded](#what-gets-seeded).
 4. Materializes any subagent transcripts and `.meta.json` sidecars from the store (when `listSubkeys` is implemented).
-5. Spawns the CLI with `CLAUDE_CONFIG_DIR=<temp dir>` so it resumes from local disk as usual.
+5. Spawns the CLI with `CLAUDE_CONFIG_DIR=<temp dir>` and `--resume=<session id>` so it resumes from local disk as usual, and sets `CLAUDE_SECURESTORAGE_CONFIG_DIR` so it keeps your OS credential-store login (see [Credential-store login](#credential-store-login)).
 6. Cleans up the temp dir on disconnect (with retry on transient Windows AV/indexer locks).
 
 ```java
@@ -376,6 +376,12 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 ```
 
 The `loadTimeoutMs` option (default 60 000) bounds each individual store call during materialization; if an adapter doesn't settle within this window the query fails fast with a clear error rather than hanging the iterator.
+
+### Continuing with nothing to continue
+
+With `continueConversation`, the store decides which session to continue. When it has none to offer, because `listSessions()` returns no sessions for the project or every session it returns is a sidechain or loads no entries, the SDK starts a fresh session (since 0.2.9). The CLI is never given `--continue` while a `sessionStore` is set: a session the store has is passed as `--resume`, as above. Before 0.2.9 the CLI still got `--continue` in this case and continued the newest local transcript for the cwd, which could belong to another store or to no store at all.
+
+An explicit `resume` takes precedence over `continueConversation`, and a `resume` the store has no entries for is passed to the CLI unchanged.
 
 ### What gets seeded
 
@@ -394,15 +400,20 @@ process environment → `~/.claude` (`.claude.json` lives at
 | `cowork_settings.json` | The alternate settings filename read in cowork-plugins mode |
 
 **macOS Keychain.** On macOS the CLI's default setup keeps the OAuth login in
-the Keychain, not in `.credentials.json`, and a redirected `CLAUDE_CONFIG_DIR`
-changes the Keychain service name the subprocess looks up. So when none of
-`CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` is set
-(in `options.env` or the process environment), the SDK reads the login with
+the Keychain, not in `.credentials.json`. Since 0.2.9 the SDK points the
+subprocess at that login with `CLAUDE_SECURESTORAGE_CONFIG_DIR` (see
+[Credential-store login](#credential-store-login)), but CLIs that predate the
+variable ignore it: a redirected `CLAUDE_CONFIG_DIR` changes the Keychain
+service name they look up, so the lookup misses and falls back to the temp
+`.credentials.json`. For them, when none of `CLAUDE_CONFIG_DIR`,
+`ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` is set (in `options.env` or
+the process environment), the SDK reads the login with
 `security find-generic-password -a $USER -w -s "Claude Code-credentials"`
 (5-second timeout), as the Python SDK does, and writes it into the temp
 `.credentials.json` with the refresh token redacted. A Keychain hit wins over a
 credentials file. The lookup is best effort: off macOS, or when the command
-fails, times out or prints nothing, the credentials file is used as before.
+fails, times out or prints nothing, the credentials file is used as before. The
+copy still runs on newer CLIs; it is simply not needed there.
 
 Seeding `settings.json` matters more than it looks: `apiKeyHelper` is a fourth
 authentication mechanism alongside the credentials file, the macOS Keychain and
@@ -430,6 +441,29 @@ Seeding is best-effort: a file that cannot be read for any reason other than
 expected — is logged and skipped rather than aborting a resume that would
 otherwise succeed. A copy that fails midway removes the partial destination so
 the subprocess cannot misparse a truncated file.
+
+### Credential-store login
+
+The CLI can keep its OAuth login in the OS credential store (on macOS, the
+Keychain) rather than in `.credentials.json`. The name of that entry depends on
+the config dir, so a redirected `CLAUDE_CONFIG_DIR` would make the subprocess
+look up an entry for the temp dir, which does not exist. So since 0.2.9 the SDK also sets
+`CLAUDE_SECURESTORAGE_CONFIG_DIR`, which tells the CLI which config dir's
+credential-store entry to use:
+
+1. A `CLAUDE_SECURESTORAGE_CONFIG_DIR` you put in `options.env` is kept as is.
+2. Otherwise, if `options.env` has `CLAUDE_CONFIG_DIR`, that value is used
+   (`""` when it maps to `null`).
+3. Otherwise, if the process environment already has
+   `CLAUDE_SECURESTORAGE_CONFIG_DIR`, the SDK sets nothing and the subprocess
+   inherits it.
+4. Otherwise the process environment's `CLAUDE_CONFIG_DIR` is used, or `""`
+   when it is unset. `""` selects the default entry, the one the CLI uses when
+   `CLAUDE_CONFIG_DIR` is unset.
+
+A value in `options.env` beats an inherited one, so an inherited variable
+cannot select a different account's login. `SessionResume.applyMaterializedOptions`
+applies this, alongside `CLAUDE_CONFIG_DIR`.
 
 ### Validation guards
 
@@ -583,7 +617,7 @@ Buffers `transcript_mirror` frames the CLI emits on stdout and flushes them to `
 Materializes a stored session into a temp `CLAUDE_CONFIG_DIR` so the CLI can resume:
 
 - `materializeResumeSession(options)` — main entry point.
-- `applyMaterializedOptions(options, materialized)` — copies options with `CLAUDE_CONFIG_DIR` injected, `resume` set, `continueConversation` cleared.
+- `applyMaterializedOptions(options, materialized)` — copies options with `CLAUDE_CONFIG_DIR` injected, `CLAUDE_SECURESTORAGE_CONFIG_DIR` set unless you set it (see [Credential-store login](#credential-store-login)), `resume` set, `continueConversation` cleared.
 - `buildMirrorBatcher(store, materialized, env, onError)` — constructs the batcher with the right `projectsDir` (defaults to `BATCHED` flush mode). The 5-arg overload `buildMirrorBatcher(store, materialized, env, onError, flushMode)` zeroes the batcher's thresholds when `flushMode == EAGER`.
 - `MaterializedResume.cleanup()` — best-effort recursive removal with retry on transient Windows AV/indexer locks.
 

@@ -622,6 +622,30 @@ try (var client = ClaudeSDK.createClient()) {
 
 It is `null` when the CLI reported no terminal reason — older CLI versions, or a result that bypassed the query loop such as a local slash command.
 
+#### Several results in one response
+
+Each turn ends in its own `ResultMessage`, and by default `receiveResponse()` stops after the first. With `ClaudeAgentOptions.waitForBackgroundAgents(true)` (since 0.2.9), `receiveResponse()` keeps reading while Claude Code reports it is busy, for example while a background sub-agent runs, and yields the turns Claude runs when that work finishes, each with its own `ResultMessage`, until Claude Code is idle. Code that reads `result()` or sums `totalCostUsd()` in a `receiveResponse()` loop should then expect more than one, and can use `origin()` (see [Message Origin](#message-origin)) to tell a background follow-up turn from the turn your prompt started:
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+        .waitForBackgroundAgents(true)
+        .build();
+
+try (ClaudeSDKClient client = new ClaudeSDKClient(options)) {
+    client.connect("Start a background agent to review the module, then summarize");
+    for (Message msg : client.receiveResponse()) {
+        if (msg instanceof ResultMessage result) {
+            MessageOrigin origin = result.origin();
+            boolean followUp = origin != null
+                    && origin.kind() == MessageOriginKind.TASK_NOTIFICATION;
+            System.out.println((followUp ? "Follow-up: " : "Result: ") + result.result());
+        }
+    }
+}
+```
+
+The response can also end on a message other than a `ResultMessage`, and `disconnect()` ends it early without an error. See [Interactive Conversations](./feature-interactive-conversations.md) for when the wait ends.
+
 ### DeferredToolUse
 
 ```java
@@ -899,12 +923,15 @@ while (messages.hasNext()) {
 ```
 
 Read with `receiveMessages()`: `receiveResponse()` stops at the first result,
-which can be an injected turn's. Use a new uuid for every message, as the CLI
+which can be an injected turn's (with `waitForBackgroundAgents(true)` it reads
+on to the later results, see [Several results in one response](#several-results-in-one-response)). Use a new uuid for every message, as the CLI
 can skip one whose uuid it has already seen. Error results carry the uuid too,
 so check `isError()` and `terminalReason()` before treating the prompt as
 answered. `userMessageUuids()` is an empty list on an interrupted turn and null
-on older CLIs. Prompts sent as a plain string have no uuid; for those, an
-`origin` that is null or `HUMAN` is only a best effort. `MessageOriginExample`
+on older CLIs. Prompts sent as a plain string have no uuid you can match
+(with `waitForBackgroundAgents(true)` the SDK sends every prompt with one since
+0.2.9, but generates it itself); for those, an `origin` that is null or `HUMAN`
+is only a best effort. `MessageOriginExample`
 runs this round trip. Field details:
 [ResultMessage → userMessageUuid and userMessageUuids](./api-message-types.md#usermessageuuid-and-usermessageuuids).
 

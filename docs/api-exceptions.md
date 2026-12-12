@@ -50,7 +50,9 @@ public class CLIConnectionException extends ClaudeSDKException {
 - An `mcpServers` map or an `outputFormat` JSON schema that cannot be serialized (`"Failed to serialize ..."`); before 0.2.6 the flag was dropped with a warning
 - Connection timeout
 - Network issues (remote transport)
-- `settings` that can't be loaded for merging with `sandbox` (`"Failed to load settings: ..."`): a missing or unreadable file, invalid JSON, or JSON that is not an object. See [settings()](./feature-configuration-options.md#settings)
+- `settings` that can't be loaded for merging with `sandbox` (`"Failed to load settings: ..."`): a missing or unreadable file, invalid JSON, or JSON that is not an object. Since 0.2.9 the last case names the file (`"Failed to load settings: <path> must contain a JSON object, got <type>"`), and a value that is neither readable nor valid JSON but contains `{` gives `"Failed to load settings: not valid JSON and not a readable file (...)"`, without quoting it. The same applies to an `extraArgs` `"settings"` entry used in place of `settings` when a sandbox is set. See [settings()](./feature-configuration-options.md#settings)
+- A `sandbox` option that cannot be serialized (`"Failed to serialize sandbox settings: ..."`, since 0.2.9)
+- An option value that reaches its CLI flag as null (since 0.2.9): `"The value for --system-prompt is null. Set it to a string or path, or remove the option."`. Raised by `connect()` before anything is spawned, for a `SystemPromptCustom` with a null `prompt`, a `SystemPromptFile` with a null `path` (`--system-prompt-file`) or a local `SdkPluginConfig` with a null path (`--plugin-dir`). See [Transport Layer → Option values as `--flag=value`](./feature-transport-layer.md#option-values-as---flagvalue-029)
 - A `HookOnFailure.BLOCK` matcher on a CLI that does not report `hook_on_failure_supported`, or that reports `hooks_applied: false`. See [Hooks → Failure policy](./feature-hooks.md#failure-policy-onfailure)
 
 ## CLINotFoundException

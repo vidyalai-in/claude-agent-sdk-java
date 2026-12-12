@@ -9,6 +9,7 @@ Interactive conversations enable multi-turn, stateful interactions with Claude u
 - [Connection Management](#connection-management)
 - [Sending Messages](#sending-messages)
 - [Receiving Messages](#receiving-messages)
+  - [Waiting for background sub-agents](#waiting-for-background-sub-agents)
 - [Control Methods](#control-methods)
 - [Session Management](#session-management)
 - [Thread Safety](#thread-safety)
@@ -187,6 +188,10 @@ try (var client = ClaudeSDK.createClient()) {
 
 It is also safe from inside a `canUseTool`, hook or SDK MCP tool callback, and from a thread whose interrupt flag is set: the CLI still gets stdin EOF and its grace period, and the flag is preserved. The request the calling callback serves is left unanswered.
 
+It is safe from inside a `receiveResponse()` or `receiveMessages()` loop too: the loop ends without an error, with or without [`waitForBackgroundAgents`](#waiting-for-background-sub-agents), and messages it has not read yet are dropped. A loop on another thread ends the same way.
+
+**Grace period**: once stdin is closed, Claude Code gets 5 seconds to exit on its own. If it is still running after that, for example still writing a reply or running a background sub-agent, the SDK stops it and the unfinished work is lost. Since 0.2.9 this is logged as one `WARNING` (through `java.util.logging`) that names the CLI's process id. To let background sub-agents finish before you disconnect, see [Waiting for background sub-agents](#waiting-for-background-sub-agents).
+
 ## Sending Messages
 
 ### sendMessage(String prompt)
@@ -290,9 +295,54 @@ for (Message msg : response) {
 
 **Characteristics**:
 - Blocks until messages available
-- Stops and auto-closes at ResultMessage
+- Stops and auto-closes at ResultMessage (with `waitForBackgroundAgents(true)`, at the point Claude Code reports idle; see [below](#waiting-for-background-sub-agents))
 - Returns all messages for one complete response
 - An interrupt while waiting throws `ClaudeSDKException`, as with `receiveMessages()`
+- `disconnect()`, from the loop body or another thread, ends it early without an error
+
+### Waiting for background sub-agents
+
+*Since 0.2.9.* By default `receiveResponse()` stops at the first `ResultMessage`. A sub-agent Claude started in the background can still be running at that point. When it finishes, Claude runs a turn of its own to handle its result, and that turn's messages wait for your next read. If you `disconnect()` while the sub-agent is still running, Claude Code is stopped after its grace period and the sub-agent's work is lost.
+
+`waitForBackgroundAgents(true)` makes `receiveResponse()` keep reading past the `ResultMessage` while Claude Code reports that it is still busy, and yield the turns it runs when the background work finishes, their `ResultMessage` objects included, until Claude Code reports that it is idle:
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+    .waitForBackgroundAgents(true)
+    .build();
+
+try (var client = ClaudeSDK.createClient(options)) {
+    client.connect();
+    client.query("Launch a background agent to review the tests, then report back.");
+
+    int results = 0;
+    for (Message msg : client.receiveResponse()) {
+        if (msg instanceof AssistantMessage assistant) {
+            System.out.println(assistant.getTextContent());
+        } else if (msg instanceof ResultMessage) {
+            results++;   // one per turn: your prompt's, then each follow-up
+        }
+    }
+    System.out.println("Turns read: " + results);
+}
+```
+
+What changes with the option on:
+
+- A response can hold several `ResultMessage` objects, and its last message is not always a `ResultMessage`. If you call `interrupt()` between turns and then read what is left, it can hold none.
+- Sending another prompt after the answer to yours has arrived ends the current response; the new prompt's turns belong to the next `receiveResponse()` call.
+- While a background sub-agent or workflow the SDK saw start is still running, the wait has no time limit. Anything else that keeps Claude Code busy between turns ends the wait once `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` milliseconds pass with no new turn starting. The value is read from the options' `env`, then from the process environment; it defaults to 10 minutes, and `0` means no limit. The clock stops while Claude Code waits for your `canUseTool` callback to answer a permission request.
+- Every prompt the client writes is sent with a `uuid`, so results can be matched to the prompts they answer. A non-empty string `uuid` you set on a message passed to `query(Iterator)` is kept.
+- `receiveMessages()` is unchanged: the session-state frames the wait relies on are never yielded there.
+
+Limits:
+
+- A background shell command (`Bash` with `run_in_background`) is not waited for: Claude Code does not count one as keeping it busy.
+- It needs Claude Code 2.1.284 or later. With `CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0` or `CLAUDE_CODE_SDK_READS_SESSION_STATE=0` set, it has no effect and `receiveResponse()` stops at the first result as before.
+- The option is read when the session starts (at `connect()`).
+- `ClaudeSDK.query()` ignores it. With that one-shot API, reading the messages to the end is what lets background sub-agents finish.
+
+`disconnect()` inside the loop still ends the response at once and without an error. This mirrors the Python SDK's `wait_for_background_agents`.
 
 ### Processing Messages
 

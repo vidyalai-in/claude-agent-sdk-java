@@ -473,6 +473,41 @@ for (Message msg : ClaudeSDK.query(prompt, options)) {
 
 `DeferredToolUse` carries `id`, `name`, and `input`. See [Message Types](./feature-message-types.md#resultmessage) for the full `ResultMessage` shape.
 
+### Resuming a deferred call
+
+To go ahead with a deferred call, resume the session. On resume, Claude Code
+reruns the deferred tool call without a new prompt, and that rerun asks your
+`PreToolUse` hooks, `canUseTool` and SDK MCP servers again, over the control
+protocol, so stdin has to stay open while it runs.
+
+Since 0.2.9 the SDK keeps it open: when a prompt stream ends without writing a
+prompt and the CLI reports a run under way, stdin stays open until that run ends
+(the CLI reporting `idle`). The CLI counts as having a run under way when its
+latest `session_state_changed` message says `running` or `requires_action`, or,
+before any such message has arrived, when the `initialize` response has
+`resumes_deferred_tool: true` or one of those states as its `session_state`.
+With no prompt and no run reported, stdin is closed at once, as before.
+
+Claude Code 2.1.261 and later also take `--await-initialize`, under which the
+CLI expects the SDK's `initialize` request as the first line on stdin. The
+Python SDK adds that flag itself, but only for the CLI it bundles; the Java SDK
+bundles none and never adds it, so pass it through `extraArgs` as a bare flag:
+
+```java
+Map<String, String> extraArgs = new HashMap<>();
+extraArgs.put("await-initialize", null);   // bare flag; Map.of cannot hold a null
+
+ClaudeAgentOptions resumeOptions = options.toBuilder()
+    .resume(sessionId)                     // the session whose call was deferred
+    .extraArgs(extraArgs)
+    .build();
+
+// No prompt: the CLI reruns the deferred call, and the hooks above decide again.
+for (Message msg : ClaudeSDK.query(Collections.emptyIterator(), resumeOptions)) {
+    // ...
+}
+```
+
 ## Hook Lifecycle Events on the Stream
 
 Set `includeHookEvents(true)` on `ClaudeAgentOptions` to also receive hook lifecycle events as `HookEventMessage` objects in the message stream. This is useful for observability (logging every hook fire) without registering a hook for every event you want to watch. The CLI emits the `SessionStart` and `Setup` hook events regardless of this setting.

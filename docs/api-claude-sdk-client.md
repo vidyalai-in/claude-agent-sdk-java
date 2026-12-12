@@ -85,6 +85,19 @@ callback, and with the calling thread's interrupt flag set. The CLI still gets
 stdin EOF and its grace period to exit, and the interrupt flag is preserved.
 The request the calling callback is serving is left unanswered.
 
+With the built-in transport, Claude Code gets 5 seconds to exit once its stdin
+is closed. If it is still running after that (still writing a reply, or busy
+with a background sub-agent or shell command), the SDK stops it, that work is
+lost, and one `WARNING` is logged through `java.util.logging` (since 0.2.9)
+naming the process id. To let background sub-agents finish first, set
+[`waitForBackgroundAgents(true)`](#waiting-for-background-sub-agents) and read
+`receiveResponse()` to the end before disconnecting.
+
+A `receiveResponse()` or `receiveMessages()` loop still reading, on this thread
+or another, ends without an error, so calling `disconnect()` from the loop body
+is safe, with or without `waitForBackgroundAgents`. Messages the loop has not
+read yet are dropped, an unread error from the CLI included.
+
 ## Sending Messages
 
 ### sendMessage(String prompt)
@@ -203,6 +216,60 @@ Get messages until next ResultMessage (auto-closes).
 **Throws**: like `receiveMessages()`, `ClaudeSDKException` caused by
 `InterruptedException` if the waiting thread is interrupted, with the interrupt
 flag restored
+
+Without `waitForBackgroundAgents` the last message is always a `ResultMessage`.
+`disconnect()` (from the loop body or another thread) ends the response early
+and without an error, possibly before any `ResultMessage`.
+
+#### Waiting for background sub-agents
+
+Since 0.2.9, with `ClaudeAgentOptions.builder().waitForBackgroundAgents(true)`,
+`receiveResponse()` keeps reading past a `ResultMessage` while Claude Code
+reports that it is still busy, for example because a sub-agent it started in the
+background is running. The turns Claude runs when that work finishes are yielded
+too, `ResultMessage` included, until Claude Code reports that it is idle. A
+response can then hold several `ResultMessage` objects and can end on another
+message type; after an `interrupt()` between turns it can hold none.
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+        .waitForBackgroundAgents(true)
+        .build();
+
+try (ClaudeSDKClient client = new ClaudeSDKClient(options)) {
+    client.connect();
+    client.query("Start a background agent to survey the repo, then summarize.");
+    for (Message msg : client.receiveResponse()) {
+        if (msg instanceof ResultMessage result) {
+            System.out.println("Turn done: " + result.result());
+        }
+    }
+}   // the background agent's follow-up turn was read before close()
+```
+
+The wait ends:
+
+- once Claude Code reports idle after a result;
+- when you send another prompt after the answer to yours has arrived (that
+  prompt's turns are the next call's to read);
+- at the end of the stream, or when the client disconnects;
+- once `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` passes between turns with no new
+  turn starting. The value is in milliseconds, read from the options' `env` and
+  then the process environment; the default is 10 minutes and `0` means no
+  limit. There is no limit at all while a background sub-agent or workflow the
+  SDK saw start is still running, and the clock is stopped while Claude waits for
+  your `canUseTool` callback (session state `requires_action`).
+
+It does not wait for a background shell command (`Bash` with
+`run_in_background`): Claude Code does not count one as keeping it busy. The
+option needs Claude Code 2.1.284 or later and has no effect when
+`CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0` or
+`CLAUDE_CODE_SDK_READS_SESSION_STATE=0` is set; `receiveResponse()` then stops
+at the first result as before. To match results to prompts, every prompt the
+client writes gets a `uuid` (a non-empty string `uuid` you set on a streamed
+message is kept). The session-state frames it relies on are never yielded by
+`receiveMessages()`. `ClaudeSDK.query()` ignores the option. See
+[Waiting for background sub-agents](./feature-interactive-conversations.md#waiting-for-background-sub-agents).
 
 ## Control Methods
 
