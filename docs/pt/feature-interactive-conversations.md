@@ -11,6 +11,7 @@ Conversas interativas permitem trocas com estado e em vários turnos com o Claud
 - [Gerenciamento da conexão](#gerenciamento-da-conexão)
 - [Enviando mensagens](#enviando-mensagens)
 - [Recebendo mensagens](#recebendo-mensagens)
+  - [Aguardando subagentes em segundo plano](#aguardando-subagentes-em-segundo-plano)
 - [Métodos de controle](#métodos-de-controle)
 - [Gerenciamento de sessões](#gerenciamento-de-sessões)
 - [Segurança de threads](#segurança-de-threads)
@@ -190,6 +191,10 @@ try (var client = ClaudeSDK.createClient()) {
 
 Também é seguro chamá-lo de dentro de um callback `canUseTool`, de hook ou de ferramenta MCP do SDK, e de uma thread cuja flag de interrupção esteja definida: o CLI ainda recebe o EOF no stdin e seu período de tolerância, e a flag é preservada. A requisição que o callback chamador atende fica sem resposta.
 
+Também é seguro de dentro de um loop de `receiveResponse()` ou `receiveMessages()`: o loop termina sem erro, com ou sem [`waitForBackgroundAgents`](#aguardando-subagentes-em-segundo-plano), e as mensagens que ele ainda não leu são descartadas. Um loop em outra thread termina da mesma forma.
+
+**Período de tolerância**: depois que o stdin é fechado, o Claude Code tem 5 segundos para sair por conta própria. Se ainda estiver em execução depois disso, por exemplo ainda escrevendo uma resposta ou executando um subagente em segundo plano, o SDK o encerra e o trabalho não concluído é perdido. Desde a 0.2.9, isso é registrado como um `WARNING` (via `java.util.logging`) que informa o id do processo do CLI. Para deixar os subagentes em segundo plano terminarem antes de você desconectar, veja [Aguardando subagentes em segundo plano](#aguardando-subagentes-em-segundo-plano).
+
 ## Enviando mensagens
 
 ### sendMessage(String prompt)
@@ -293,9 +298,54 @@ for (Message msg : response) {
 
 **Características**:
 - Bloqueia até haver mensagens disponíveis
-- Para no ResultMessage e fecha automaticamente
+- Para no ResultMessage e fecha automaticamente (com `waitForBackgroundAgents(true)`, no ponto em que o Claude Code informa que está ocioso; veja [abaixo](#aguardando-subagentes-em-segundo-plano))
 - Retorna todas as mensagens de uma resposta
 - Uma interrupção durante a espera lança `ClaudeSDKException`, como em `receiveMessages()`
+- `disconnect()`, de dentro do corpo do loop ou de outra thread, o encerra mais cedo e sem erro
+
+### Aguardando subagentes em segundo plano
+
+*Desde a 0.2.9.* Por padrão, `receiveResponse()` para no primeiro `ResultMessage`. Um subagente que o Claude iniciou em segundo plano ainda pode estar em execução nesse ponto. Quando ele termina, o Claude executa um turno próprio para tratar o resultado dele, e as mensagens desse turno ficam esperando a sua próxima leitura. Se você chamar `disconnect()` enquanto o subagente ainda está em execução, o Claude Code é encerrado após o período de tolerância e o trabalho do subagente é perdido.
+
+`waitForBackgroundAgents(true)` faz `receiveResponse()` continuar lendo depois do `ResultMessage` enquanto o Claude Code informa que ainda está ocupado, e entregar os turnos que ele executa quando o trabalho em segundo plano termina, incluindo os objetos `ResultMessage` deles, até que o Claude Code informe que está ocioso:
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+    .waitForBackgroundAgents(true)
+    .build();
+
+try (var client = ClaudeSDK.createClient(options)) {
+    client.connect();
+    client.query("Launch a background agent to review the tests, then report back.");
+
+    int results = 0;
+    for (Message msg : client.receiveResponse()) {
+        if (msg instanceof AssistantMessage assistant) {
+            System.out.println(assistant.getTextContent());
+        } else if (msg instanceof ResultMessage) {
+            results++;   // one per turn: your prompt's, then each follow-up
+        }
+    }
+    System.out.println("Turns read: " + results);
+}
+```
+
+O que muda com a opção ativada:
+
+- Uma resposta pode conter vários objetos `ResultMessage`, e a última mensagem dela nem sempre é um `ResultMessage`. Se você chamar `interrupt()` entre turnos e depois ler o que resta, ela pode não conter nenhum.
+- Enviar outro prompt depois que a resposta ao seu chegou encerra a resposta atual; os turnos do novo prompt pertencem à próxima chamada de `receiveResponse()`.
+- Enquanto um subagente ou workflow em segundo plano cujo início o SDK observou ainda estiver em execução, a espera não tem limite de tempo. Qualquer outra coisa que mantenha o Claude Code ocupado entre turnos encerra a espera quando `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` milissegundos se passam sem que um novo turno comece. O valor é lido do `env` das opções e depois do ambiente do processo; o padrão é 10 minutos, e `0` significa nenhum limite. O relógio para enquanto o Claude Code espera o seu callback `canUseTool` responder a uma requisição de permissão.
+- Todo prompt que o cliente escreve é enviado com um `uuid`, para que os resultados possam ser associados aos prompts que respondem. Um `uuid` de string não vazia que você define em uma mensagem passada para `query(Iterator)` é mantido.
+- `receiveMessages()` não muda: os quadros de estado de sessão dos quais a espera depende nunca são entregues ali.
+
+Limites:
+
+- Um comando de shell em segundo plano (`Bash` com `run_in_background`) não é aguardado: o Claude Code não conta um deles como algo que o mantém ocupado.
+- Requer o Claude Code 2.1.284 ou posterior. Com `CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0` ou `CLAUDE_CODE_SDK_READS_SESSION_STATE=0` definido, não tem efeito e `receiveResponse()` para no primeiro resultado, como antes.
+- A opção é lida quando a sessão começa (no `connect()`).
+- `ClaudeSDK.query()` a ignora. Com essa API de uso único, ler as mensagens até o fim é o que permite que os subagentes em segundo plano terminem.
+
+`disconnect()` dentro do loop continua encerrando a resposta imediatamente e sem erro. Isso espelha o `wait_for_background_agents` do SDK Python.
 
 ### Processando mensagens
 

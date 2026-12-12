@@ -133,9 +133,14 @@ record ToolPermissionContext(
     @Nullable String decisionReason,         // why this prompt was triggered (e.g. PreToolUse hook's permissionDecisionReason)
     @Nullable String title,                  // full prompt sentence ("Claude wants to read foo.txt") — use as primary prompt text
     @Nullable String displayName,            // short noun phrase ("Read file") for buttons / compact UI
-    @Nullable String description             // human-readable subtitle for the permission UI
+    @Nullable String description,            // human-readable subtitle for the permission UI
+    boolean autoModeUnchecked                // auto mode's safety check did not run for this call (since 0.2.9)
 )
 ```
+
+只有当权限请求中的 `auto_mode_unchecked` 为 JSON `true` 时，`autoModeUnchecked` 才为 true。任何其他取值（包括字符串
+`"true"`）都会读作 false，因此只有在 CLI 确实这样表示时才会设置该标志。参见
+[无法检查的 auto 模式调用](#无法检查的-auto-模式调用)。
 
 `suggestions` 以宽松方式读取：若某条建议的 type、destination、behavior 或 mode 是当前 SDK 版本不认识的，会被跳过（以 `FINE` 级别记录日志），而不会使请求失败；不是列表的值会被读作空列表。在 0.2.6 之前，只要有一条这样的建议，回调就根本不会被调用。
 
@@ -147,6 +152,7 @@ record ToolPermissionContext(
 - `new ToolPermissionContext(suggestions)` —— 仅 suggestions
 - `new ToolPermissionContext(signal, suggestions)` —— signal + suggestions
 - `new ToolPermissionContext(signal, suggestions, toolUseId, agentId)` —— 丰富字段之前的 4 参数形式
+- `new ToolPermissionContext(signal, suggestions, toolUseId, agentId, blockedPath, decisionReason, title, displayName, description)` —— `autoModeUnchecked` 出现之前的 9 参数形式，它会把该字段设为 false
 
 ```java
 .canUseTool((toolName, input, context) -> {
@@ -163,6 +169,43 @@ record ToolPermissionContext(
            : new PermissionResultDeny("user declined"));
 })
 ```
+
+## 无法检查的 auto 模式调用
+
+*自 0.2.9 起。* 在 `PermissionMode.AUTO` 下，部分工具调用由一项安全检查来决定。当该检查不可用时（例如位于会丢弃它的
+网关之后），Claude Code 会拒绝需要该检查的调用。启用 `askWhenAutoModeCannotCheck(true)` 后，它会改为把这些调用
+交给你的 `canUseTool` 回调，并设置 `context.autoModeUnchecked()`：
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+        .permissionMode(PermissionMode.AUTO)
+        .askWhenAutoModeCannotCheck(true)
+        .canUseTool((toolName, input, context) -> {
+            String prompt = (context.title() != null) ? context.title() : ("Allow " + toolName + "?");
+            if (context.autoModeUnchecked()) {
+                // decisionReason holds the sentence to show; it can be the
+                // tool's own reason for asking, so say that nothing checked it.
+                prompt += "\nAuto mode could not check this call.";
+                if (context.decisionReason() != null) {
+                    prompt += "\n" + context.decisionReason();
+                }
+            }
+            boolean ok = askUser(prompt);
+            return CompletableFuture.completedFuture(
+                    ok ? new PermissionResultAllow()
+                       : new PermissionResultDeny("user declined"));
+        })
+        .build();
+```
+
+- 仅当有人实际回答 `canUseTool` 时才开启它。一个放行一切的回调会让这些调用在完全没有检查的情况下运行。
+- 一次允许只覆盖那一次调用：CLI 会丢弃随之返回的任何 `updatedPermissions`。
+- 当检查失败或超时时，以及在 auto 模式的拒绝规则下，调用仍会被拒绝。
+- 没有 `canUseTool` 时它不起作用。
+- 该选项在 `initialize` 控制请求中发送，且仅在为 true 时发送。它需要 Claude Code 2.1.339 或更高版本；较旧的版本会
+  忽略它并继续拒绝这些调用。
+
+它对应 TypeScript SDK 的 `askWhenAutoModeCannotCheck` 和 Python SDK 的 `ask_when_auto_mode_cannot_check`。
 
 ## PermissionDecision（用于 PreToolUse 钩子）
 
@@ -185,6 +228,11 @@ new PermissionResultAllow()
 // Deny with reason
 new PermissionResultDeny("Reason for denial")
 ```
+
+Claude Code 可能会把拒绝的消息放进一个错误工具结果中，而 Messages API 会拒绝内容为空的工具结果。因此自 0.2.9 起，
+消息为空白（null、空字符串，或只含空白字符，包括不换行空格等 Unicode 空格分隔符）的拒绝会以 `Permission to use
+<tool> has been denied.` 发送，并填入该工具的名称。这也涵盖无参的 `new PermissionResultDeny()`。record 本身不会被
+修改：`message()` 和 `toMap(...)` 仍返回空白值；这句话只在把答复写给 CLI 时才会填入。
 
 ### 权限更新
 

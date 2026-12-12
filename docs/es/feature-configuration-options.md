@@ -158,11 +158,17 @@ Define un prompt de sistema personalizado para guiar el comportamiento de Claude
 
 | Forma | Se envía a la CLI como |
 |------|--------------------|
-| `String` | `--system-prompt <text>` |
-| `SystemPromptCustom` | `--system-prompt <prompt>`, más `snapshot` en la petición `initialize` |
-| `SystemPromptPreset` | `--append-system-prompt <append>` cuando `append` está definido; `excludeDynamicSections` y `snapshot` en la petición `initialize` |
-| `SystemPromptFile` | `--system-prompt-file <path>` |
-| sin definir (`null`) | `--system-prompt ""` (sin prompt de sistema) |
+| `String` | `--system-prompt=<text>` |
+| `SystemPromptCustom` | `--system-prompt=<prompt>`, más `snapshot` en la petición `initialize` |
+| `SystemPromptPreset` | `--append-system-prompt=<append>` cuando `append` está definido; `excludeDynamicSections` y `snapshot` en la petición `initialize` |
+| `SystemPromptFile` | `--system-prompt-file=<path>` |
+| sin definir (`null`) | `--system-prompt=` (sin prompt de sistema) |
+
+Desde la 0.2.9 el prompt va unido a su bandera como un único argumento, de modo que un prompt que
+empieza por `-` no puede leerse como una opción de la CLI (consulta [Capa de transporte →
+Valores de opción como `--flag=value`](./feature-transport-layer.md#valores-de-opción-como---flagvalue-029)).
+Un `SystemPromptCustom` con un `prompt` null, o un `SystemPromptFile` con un `path` null, hace fallar
+`connect()` con `CLIConnectionException` indicando la bandera.
 
 #### Snapshot
 
@@ -266,6 +272,13 @@ Continúa la conversación anterior.
 .continueConversation(false) // Start fresh (default)
 ```
 
+Sin `sessionStore`, esto envía `--continue` y la CLI continúa la sesión local más reciente del
+directorio de trabajo. Con un `sessionStore`, decide el store: el SDK elige la sesión del store
+modificada más recientemente que no sea una sidechain y la reanuda. Cuando el store no tiene nada que
+continuar (ninguna sesión, o solo sidechains), se inicia una sesión nueva. Desde la 0.2.9 nunca se
+envía `--continue` con un store; antes la CLI lo seguía recibiendo y continuaba la transcripción local
+más reciente del cwd, que podía pertenecer a otro store. Consulta [sessionStore()](#sessionstore).
+
 ### resume()
 
 Reanuda una sesión concreta por su ID.
@@ -306,7 +319,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 ```
 
 **Comprobaciones de validación** (rechazadas con `IllegalArgumentException` antes de lanzar el subproceso):
-- `continueConversation + sessionStore` requiere `store.implementsListSessions()`.
+- `continueConversation + sessionStore` requiere `store.implementsListSessions()` (salvo que también esté definido `resume`). Es el store, no la CLI, quien elige la sesión que se continúa; consulta [continueConversation()](#continueconversation).
 - `sessionStore + enableFileCheckpointing` se rechaza: los checkpoints solo existen en disco local.
 
 **Los resultados esperan al store; las llamadas de control no (desde la 0.2.7).** Cada `ResultMessage`, y todos los mensajes posteriores, se retienen hasta que el store haya anexado el turno, así que nunca ves un resultado que el store no tenga. Mientras tanto el lector sigue leyendo, de modo que una llamada de control como `interrupt()` se responde de inmediato y se atienden las peticiones `canUseTool` y de hooks del CLI. Por eso, un turno que empieza antes de que se entregue el resultado anterior (prompts de entrada en streaming enviados por adelantado, un turno de seguimiento de un agente en segundo plano) puede ejecutar su callback antes de que recibas su `tool_use`; enviar el siguiente prompt después de que `receiveResponse()` devuelva no se ve afectado. `close()` espera al vaciado final. Cada espera está acotada por el tiempo límite de vaciado del agrupador, 181 s por defecto. Consulta la [guía del Session Store](./feature-session-store.md#modo-de-volcado-batched-frente-a-eager).
@@ -399,7 +412,7 @@ Predeterminado: 100MB. Auméntalo si la salida es grande.
 
 **Tipos**:
 - `ThinkingConfigAdaptive` — razonamiento adaptativo, 32.000 tokens por defecto
-- `ThinkingConfigEnabled(int budgetTokens)` — presupuesto fijo de tokens (cero o más; `0` se envía como `--max-thinking-tokens 0`)
+- `ThinkingConfigEnabled(int budgetTokens)` — presupuesto fijo de tokens (cero o más; `0` se envía como `--max-thinking-tokens=0`)
 - `ThinkingConfigDisabled` — sin tokens de razonamiento
 
 **Nota**: esta opción tiene precedencia sobre el obsoleto `maxThinkingTokens()`.
@@ -556,6 +569,13 @@ habituales. En Windows solo se encuentra un `claude.exe` nativo, y solo en las e
 `PATH` y después en `~/.local/bin/claude.exe`; consulta [Capa de transporte →
 Descubrimiento del CLI en Windows](./feature-transport-layer.md#windows-orden-de-descubrimiento-del-cli-0121).
 
+**Scripts envoltorio (cambio incompatible desde la 0.2.9):** los valores de las opciones llegan a la
+CLI como un único argumento `--flag=value`, por ejemplo `--model=claude-sonnet-5`, donde antes eran
+dos. Un envoltorio en `cliPath` que analice por sí mismo pares `--flag value` debe aceptar también
+`--flag=value`; uno que reenvía `"$@"` sin cambios no necesita modificarse. Algunas banderas conservan
+dos argumentos, entre ellas `--settings` y `--mcp-config`; consulta [Capa de transporte → Valores de
+opción como `--flag=value`](./feature-transport-layer.md#valores-de-opción-como---flagvalue-029).
+
 **Windows:** se rechaza una ruta `.bat`/`.cmd` (el shim `claude.cmd` de npm): el sistema operativo la ejecutaría a través de `cmd.exe`, que vuelve a analizar la línea de comandos. Apunta a un `claude.exe` o consulta `allowUnsafeWindowsBatchCli()` más abajo.
 
 ### allowUnsafeWindowsBatchCli()
@@ -591,16 +611,33 @@ Ruta a un archivo JSON de ajustes adicional, o una cadena JSON en línea.
 Sin `sandbox()`, el valor se pasa tal cual a `--settings`. Si también se define `sandbox()`, ambos se
 fusionan en una única cadena JSON: un valor que empieza por `{` y termina en `}` se analiza como JSON,
 y cualquier otro se lee como ruta de archivo. Una ruta relativa se resuelve respecto a `cwd()` cuando
-está definido, igual que la resuelve la CLI, y se elimina una marca de orden de bytes UTF-8. Se cargan
-en la capa de «flag settings» de la CLI, la de mayor prioridad entre los ajustes controlados por el
-usuario.
+está definido, igual que la resuelve la CLI, y se elimina una marca de orden de bytes UTF-8. Después,
+la opción sandbox se fusiona clave por clave en el bloque `sandbox` de los ajustes (desde la 0.2.9;
+antes reemplazaba el bloque): consulta [Fusión con settings](#fusión-con-settings). Se cargan en la
+capa de «flag settings» de la CLI, la de mayor prioridad entre los ajustes controlados por el usuario.
+
+A diferencia de la mayoría de las opciones, `--settings` y su valor siguen siendo dos argumentos,
+porque Claude Code 2.0.69 y anteriores ignoran `--settings=<value>`. Una ruta que empieza por `-` se
+envía como `./<path>` (desde la 0.2.9), el mismo archivo, para que la CLI no pueda leerla como una
+opción.
+
+Con `sandbox()` definido y `settings` en null, se usa en su lugar una entrada `"settings"` de
+`extraArgs`, que nunca se envía como una segunda bandera `--settings`, lo que reemplazaría el valor
+fusionado (desde la 0.2.9). Consulta [extraArgs()](#extraargs).
 
 Cuando los ajustes no se pueden fusionar, `connect()` falla con
 `CLIConnectionException("Failed to load settings: ...")` en lugar de lanzar la CLI solo con los ajustes
 del sandbox, lo que descartaría en silencio tus reglas de permisos y tus hooks. Eso incluye un archivo
 inexistente o ilegible, un directorio, JSON no válido (en línea o en un archivo), JSON que no es un
 objeto y contenido después del objeto. El mensaje indica la línea y la columna de un error de JSON,
-pero nunca cita el texto de los ajustes, que puede contener secretos.
+pero nunca cita el texto de los ajustes, que puede contener secretos:
+
+| Problema | Mensaje |
+|---------|---------|
+| JSON no válido, o contenido después del objeto | `Failed to load settings: not valid JSON (line L, column C)` |
+| El archivo no se puede leer | `Failed to load settings: cannot read <path> (<exception class>)` |
+| No se puede leer como archivo y contiene `{` (probablemente JSON en línea mal formado) | `Failed to load settings: not valid JSON and not a readable file (<exception class>)` |
+| El archivo contiene JSON que no es un objeto | `Failed to load settings: <path> must contain a JSON object, got <type>` |
 
 ### addDirs()
 
@@ -678,6 +715,14 @@ Pasa banderas arbitrarias a la CLI.
 Las claves son nombres de bandera **sin** el `--` inicial; el transporte lo añade. Un valor `null` o en
 blanco emite una bandera sin valor. Un valor que empieza por `-` se envía con la forma `--flag=value`
 para que no pueda interpretarse como una bandera aparte; cualquier otro valor se envía como dos tokens.
+Eso difiere de las opciones propias del SDK, que desde la 0.2.9 se envían todas como `--flag=value`: un
+argumento extra puede nombrar una bandera que la CLI declara sin valor, y la CLI rechaza
+`--flag=value` en esos casos.
+
+Con [`sandbox()`](#sandbox) definido, una entrada `"settings"` no se envía como bandera (desde la
+0.2.9). Claude Code solo lee la última bandera `--settings`, así que antes reemplazaba los ajustes y el
+sandbox fusionados. Cuando `settings()` es null, el valor de la entrada se fusiona con el sandbox en su
+lugar; cuando `settings()` está definido, la entrada se ignora.
 
 Desde la 0.2.6 el mapa puede contener valores `null` (la forma en que el SDK de Python escribe una
 bandera sin valor), y las banderas se pasan en el orden de iteración del mapa. `Map.of` no admite
@@ -713,10 +758,42 @@ Callback de permisos personalizado para herramientas. Mutuamente excluyente con
 })
 ```
 
-**Firma**:
+**Firma** (`ClaudeAgentOptions.CanUseTool`):
 ```java
-BiFunction<String, Object, ToolPermissionContext, CompletableFuture<PermissionResult>>
+CompletableFuture<PermissionResult> apply(String toolName, Map<String, Object> input,
+        ToolPermissionContext context);
 ```
+
+### askWhenAutoModeCannotCheck()
+
+Consulta a `canUseTool` sobre las llamadas a herramientas que el modo automático no puede comprobar
+(desde la 0.2.9).
+
+```java
+.permissionMode(PermissionMode.AUTO)
+.canUseTool(askAPerson)
+.askWhenAutoModeCannotCheck(true)
+```
+
+Cuando la comprobación de seguridad del modo automático no está disponible, por ejemplo detrás de un
+gateway que la descarta, la CLI rechaza las llamadas que la necesitan. Con esta opción activada, las
+envía en su lugar a `canUseTool`, con `ToolPermissionContext.autoModeUnchecked()` a `true`. Muestra
+esa llamada a una persona: `decisionReason()` contiene la frase que mostrar y, como puede ser el motivo
+propio de la herramienta para preguntar, indica también que nada comprobó la llamada. Una
+autorización cubre solo esa llamada, así que la CLI descarta cualquier `updatedPermissions` devuelto
+con ella. Consulta [Permisos → Llamadas del modo automático que no se pueden comprobar](./feature-permissions.md#llamadas-del-modo-automático-que-no-se-pueden-comprobar).
+
+- Actívala solo si una persona responde a `canUseTool`: un callback que lo permite todo ejecutaría esas
+  llamadas sin ninguna comprobación.
+- Las llamadas siguen rechazadas cuando la comprobación falla o agota su tiempo, y bajo las reglas de
+  denegación del modo automático.
+- No tiene efecto sin `canUseTool`.
+- Se envía en la petición de control `initialize` (sin bandera de la CLI), y solo cuando es `true`.
+  Requiere Claude Code 2.1.339 o posterior; las versiones anteriores ignoran el campo y siguen
+  rechazando las llamadas.
+
+Equivale a `askWhenAutoModeCannotCheck` del SDK de TypeScript y a `ask_when_auto_mode_cannot_check`
+del SDK de Python.
 
 ### stderrCallback()
 
@@ -856,6 +933,43 @@ Se envía a la CLI en la petición de control `initialize` en lugar de como band
 cuando está habilitado; las CLI antiguas lo ignoran. Consulta
 [Agents → Observar la salida de un subagente](./feature-agents.md#observar-la-salida-de-un-subagente).
 
+### waitForBackgroundAgents()
+
+Hace que `ClaudeSDKClient.receiveResponse()` espere a los subagentes en segundo plano (desde la 0.2.9).
+
+```java
+.waitForBackgroundAgents(true)
+```
+
+Por defecto, `receiveResponse()` se detiene en el primer `ResultMessage`. Un subagente que Claude lanzó
+en segundo plano puede seguir en ejecución en ese momento. Cuando termina, Claude ejecuta un turno
+propio para tratar el resultado, y los mensajes de ese turno esperan a la siguiente lectura. Si la
+aplicación llama a `disconnect()` mientras el subagente sigue en ejecución, el subagente se detiene y
+su trabajo se pierde.
+
+Con esta opción activada, `receiveResponse()` sigue entregando mensajes, incluidos los objetos
+`ResultMessage` de esos turnos posteriores, hasta que Claude informa de que está inactivo. La respuesta
+puede contener entonces varios objetos `ResultMessage` y puede terminar en otro mensaje.
+
+- La espera termina antes si envías otro prompt después de que haya llegado la respuesta al tuyo.
+- No tiene límite de tiempo mientras siga en ejecución un subagente o workflow en segundo plano cuyo
+  inicio vio el SDK. Cualquier otra cosa que mantenga ocupado a Claude entre turnos termina la espera
+  cuando transcurre `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` sin que empiece ningún turno nuevo:
+  milisegundos, leídos de `env()` y, si no, del entorno del proceso; 10 minutos por defecto, `0` para
+  ningún límite. Ese reloj se detiene mientras Claude espera a que tu callback `canUseTool` responda a
+  una petición de permiso.
+- No espera a un comando de shell en segundo plano (`Bash` con `run_in_background`): Claude Code no
+  considera que uno de ellos lo mantenga ocupado.
+- Necesita Claude Code 2.1.284 o posterior, y no tiene efecto si se establece
+  `CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0` o `CLAUDE_CODE_SDK_READS_SESSION_STATE=0`; en ese caso
+  `receiveResponse()` se detiene en el primer resultado, como antes.
+- Para asociar los resultados con los prompts, cada prompt se envía con un `uuid` (se conserva un
+  `uuid` de cadena no vacía que definas en un mensaje enviado por streaming).
+- `ClaudeSDK.query()` la ignora. La opción se lee al iniciarse la sesión.
+
+Equivale a `wait_for_background_agents` del SDK de Python. Consulta [Conversaciones
+interactivas → Esperar a los subagentes en segundo plano](./feature-interactive-conversations.md#esperar-a-los-subagentes-en-segundo-plano).
+
 ### agents()
 
 Define configuraciones de agentes personalizados.
@@ -920,47 +1034,70 @@ Detalles de comportamiento:
 
 ### sandbox()
 
-Configura el sandbox de los comandos bash.
+Configura el sandbox en el que Claude Code ejecuta los comandos Bash.
 
-Cuando está habilitado, los comandos se ejecutan en un entorno aislado que restringe el acceso al
-sistema de archivos y a la red. Las restricciones de sistema de archivos y de red a nivel de
-herramienta se siguen configurando con reglas de permisos (`Read`/`Edit` para el sistema de archivos,
-`WebFetch` para la red); el ajuste `network` de más abajo configura el aislamiento de red propio del
-sandbox para los comandos bash aislados. Definir un sandbox también cambia cómo se pasa `settings()`;
-consulta [settings()](#settings).
+Cuando está habilitado, los comandos Bash se ejecutan en un sandbox que limita lo que pueden leer,
+escribir y alcanzar; los componentes `filesystem`, `network` y `credentials` fijan esos límites. Solo
+se aplican a los comandos en el sandbox. Las herramientas propias de Claude Code, como `Read`, `Edit` y
+`WebFetch`, siguen en su lugar las reglas de permisos, y las reglas `Read` y `Edit` también se añaden a
+las listas del sistema de archivos del sandbox. Definir un sandbox también cambia cómo se pasa
+`settings()`; consulta [Fusión con settings](#fusión-con-settings).
 
 ```java
 // Minimal: just enable sandboxing.
 .sandbox(new SandboxSettings(true))
 ```
 
-Para un control más fino, proporciona el record completo:
+Todos los componentes son opcionales: `null` los deja sin definir y se omiten del JSON. Con muchos
+componentes, `SandboxSettings.builder()` y `SandboxNetworkConfig.builder()` (desde la 0.2.9) se leen
+mejor que los constructores posicionales:
 
 ```java
-SandboxNetworkConfig network = new SandboxNetworkConfig(
-    List.of("api.example.com", "*.npmjs.org"),  // allowedDomains
-    List.of("malicious.example.com"),           // deniedDomains (always blocked)
-    /* allowManagedDomainsOnly */ false,
-    List.of("/tmp/ssh-agent.sock"),             // allowUnixSockets
-    /* allowAllUnixSockets */ false,
-    /* allowLocalBinding */ true,
-    List.of("com.apple.PowerManagement.control"),  // allowMachLookup (macOS only)
-    /* httpProxyPort */ null,
-    /* socksProxyPort */ null);
-
-SandboxSettings sandbox = new SandboxSettings(
-    /* enabled */ true,
-    /* autoAllowBashIfSandboxed */ true,
-    /* excludedCommands */ List.of("git"),
-    /* allowUnsandboxedCommands */ null,
-    network,
-    /* ignoreViolations */ null,
-    /* enableWeakerNestedSandbox */ false);
+SandboxSettings sandbox = SandboxSettings.builder()
+    .enabled(true)
+    .autoAllowBashIfSandboxed(true)
+    .excludedCommands(List.of("git"))
+    .failIfUnavailable(true)
+    .network(SandboxNetworkConfig.builder()
+        .allowedDomains(List.of("api.example.com", "*.npmjs.org"))
+        .deniedDomains(List.of("malicious.example.com"))
+        .allowUnixSockets(List.of("/var/run/docker.sock"))
+        .allowLocalBinding(true)
+        .build())
+    .filesystem(SandboxFilesystemConfig.denyingRead(List.of("~/.ssh")))
+    .credentials(SandboxCredentialsConfig.ofEnvVars(List.of(
+        new SandboxCredentialEnvVarEntry("GITHUB_TOKEN", SandboxCredentialMode.MASK))))
+    .build();
 
 ClaudeAgentOptions options = ClaudeAgentOptions.builder()
     .sandbox(sandbox)
     .build();
 ```
+
+Los constructores posicionales anteriores a la 0.2.9 siguen funcionando y dejan en `null` los
+componentes nuevos: el constructor de 7 argumentos de `SandboxSettings` (hasta
+`enableWeakerNestedSandbox`) y los constructores de 9 argumentos (hasta `socksProxyPort`) y de 5
+argumentos `(allowUnixSockets, allowAllUnixSockets, allowLocalBinding, httpProxyPort, socksProxyPort)`
+de `SandboxNetworkConfig`. Todos los tipos de abajo están en `in.vidyalai.claude.sdk.types.config`, y
+cada clave JSON es el nombre del componente.
+
+#### SandboxSettings
+
+| Componente | Tipo | Descripción |
+|-----------|------|-------------|
+| `enabled` | `Boolean` | Habilita el sandbox de Bash (solo macOS y Linux). Por defecto `false` |
+| `autoAllowBashIfSandboxed` | `Boolean` | Aprueba automáticamente los comandos Bash cuando están en el sandbox. Por defecto `true` |
+| `excludedCommands` | `List<String>` | Comandos que se ejecutan fuera del sandbox, p. ej. `git`, `docker` |
+| `allowUnsandboxedCommands` | `Boolean` | Permite que los comandos eludan el sandbox mediante `dangerouslyDisableSandbox`. Con `false`, todos los comandos se ejecutan en el sandbox (o están en `excludedCommands`). Por defecto `true` |
+| `network` | `SandboxNetworkConfig` | Acceso a la red de los comandos en el sandbox |
+| `ignoreViolations` | `SandboxIgnoreViolations` | Infracciones que no se notifican (véase más abajo) |
+| `enableWeakerNestedSandbox` | `Boolean` | Sandbox más débil para entornos Docker sin privilegios (solo Linux). Reduce la seguridad. Por defecto `false` |
+| `failIfUnavailable` | `Boolean` | Termina con un error al arrancar cuando `enabled` es `true` pero el sandbox no puede iniciarse. Con `false`, los comandos se ejecutan fuera del sandbox con un aviso. Por defecto `false`. Desde la 0.2.9 |
+| `filesystem` | `SandboxFilesystemConfig` | Acceso al sistema de archivos de los comandos en el sandbox. Desde la 0.2.9 |
+| `credentials` | `SandboxCredentialsConfig` | Archivos de credenciales y variables de entorno que ocultar a los comandos en el sandbox. Desde la 0.2.9 |
+| `enableWeakerNetworkIsolation` | `Boolean` | Solo macOS: permite el acceso al servicio `trustd`, que algunas herramientas necesitan para comprobar certificados TLS a través de un proxy propio. Reduce la seguridad. Por defecto `false`. Desde la 0.2.9 |
+| `allowAppleEvents` | `Boolean` | Solo macOS: permite que los comandos en el sandbox envíen Apple Events, lo que les deja lanzar otras aplicaciones fuera del sandbox. Por defecto `false`. Desde la 0.2.9 |
+| `ripgrep` | `SandboxRipgrepConfig` | Un comando ripgrep personalizado. Desde la 0.2.9 |
 
 `ignoreViolations` recibe un `SandboxIgnoreViolations`: un mapa de un patrón
 de comando (`"*"` para todos los comandos) a subcadenas del texto de la infracción. Una
@@ -980,15 +1117,182 @@ SandboxIgnoreViolations.of(Map.of(
 El constructor obsoleto `(file, network)` anterior a 0.2.4 coloca ambas listas
 bajo `"*"`.
 
-Campos de `SandboxNetworkConfig`:
+#### SandboxNetworkConfig
 
-- `allowedDomains` — dominios que pueden alcanzar los procesos del sandbox.
-- `deniedDomains` — bloqueos que siempre prevalecen; la denegación gana a la autorización.
-- `allowManagedDomainsOnly` — cuando vale `true` en los ajustes gestionados, solo se respetan los `allowedDomains` de esos ajustes.
-- `allowMachLookup` — nombres de servicios XPC/Mach, solo en macOS; admite comodín final.
-- `allowUnixSockets`, `allowAllUnixSockets`, `allowLocalBinding`, `httpProxyPort`, `socksProxyPort` — ya existentes.
+| Componente | Tipo | Descripción |
+|-----------|------|-------------|
+| `allowedDomains` | `List<String>` | Dominios que pueden alcanzar los procesos del sandbox |
+| `deniedDomains` | `List<String>` | Dominios siempre bloqueados, aunque coincidan con `allowedDomains` |
+| `allowManagedDomainsOnly` | `Boolean` | Cuando vale `true` en los ajustes gestionados, solo se respetan los `allowedDomains` de esos ajustes |
+| `allowUnixSockets` | `List<String>` | Rutas de sockets Unix accesibles en el sandbox (p. ej. agentes SSH) |
+| `allowAllUnixSockets` | `Boolean` | Permite todos los sockets Unix (menos seguro) |
+| `allowLocalBinding` | `Boolean` | Permite enlazar puertos de localhost (solo macOS) |
+| `allowMachLookup` | `List<String>` | Solo macOS: nombres de servicios XPC/Mach permitidos; admite un comodín final |
+| `httpProxyPort` | `Integer` | Puerto del proxy HTTP, si usas tu propio proxy |
+| `socksProxyPort` | `Integer` | Puerto del proxy SOCKS5, si usas tu propio proxy |
+| `strictAllowlist` | `Boolean` | Con `true`, los hosts que no están en `allowedDomains` se deniegan en lugar de preguntar. Solo se aplica a los comandos en el sandbox. Desde la 0.2.9 |
+| `tlsTerminate` | `SandboxTlsTerminateConfig` | Experimental. Permite que el proxy del sandbox vea los cuerpos de las peticiones HTTPS, usando el certificado y la clave de CA indicados. Desde la 0.2.9 |
 
-Se conserva un constructor retrocompatible de 5 argumentos `(allowUnixSockets, allowAllUnixSockets, allowLocalBinding, httpProxyPort, socksProxyPort)` para quien no necesite la lista de dominios ni los campos de Mach lookup: esos quedan en `null`.
+`SandboxTlsTerminateConfig(caCertPath, caKeyPath)` contiene las rutas al certificado de CA y a su clave
+privada. `new SandboxTlsTerminateConfig()` omite ambas, de modo que el sandbox genera un certificado
+para la sesión.
+
+#### SandboxFilesystemConfig (desde la 0.2.9)
+
+| Componente | Tipo | Descripción |
+|-----------|------|-------------|
+| `allowWrite` | `List<String>` | Rutas adicionales en las que pueden escribir los comandos en el sandbox. Se combina con las rutas de las reglas allow de `Edit` |
+| `denyWrite` | `List<String>` | Rutas en las que los comandos en el sandbox no pueden escribir. Se combina con las rutas de las reglas deny de `Edit` |
+| `denyRead` | `List<String>` | Rutas que los comandos en el sandbox no pueden leer. Se combina con las rutas de las reglas deny de `Read` |
+| `allowRead` | `List<String>` | Rutas dentro de `denyRead` que se pueden volver a leer |
+| `allowManagedReadPathsOnly` | `Boolean` | Cuando vale `true` en los ajustes gestionados, solo se usan las rutas `allowRead` de esos ajustes |
+| `disabled` | `Boolean` | Solo macOS y Linux: desactiva el aislamiento del sistema de archivos y mantiene el de red. Esto también descarta `denyRead`, las entradas deny de `credentials.files` y las entradas mask que Claude Code deniega porque no puede enmascararlas. Por defecto `false` |
+
+`SandboxFilesystemConfig.denyingRead(paths)` crea uno que solo define `denyRead`.
+
+#### SandboxCredentialsConfig (desde la 0.2.9)
+
+| Componente | Tipo | Descripción |
+|-----------|------|-------------|
+| `files` | `List<SandboxCredentialFileEntry>` | Archivos o directorios de credenciales que proteger |
+| `envVars` | `List<SandboxCredentialEnvVarEntry>` | Variables de entorno que proteger |
+| `allowPlaintextInject` | `Boolean` | Permite enviar el valor real por HTTP sin cifrar. Por defecto `false` |
+| `awsPairs` | `List<SandboxAwsPair>` | Variables enmascaradas que forman una credencial de AWS, para nombres de variable distintos de los estándar de AWS |
+| `sigv4` | `SandboxSigv4Config` | Cómo tratar las peticiones de AWS que el proxy no puede volver a firmar |
+
+`SandboxCredentialsConfig.ofFiles(files)` y `ofEnvVars(envVars)` crean uno que solo define esa lista.
+
+Una entrada de credencial se protege en uno de dos `SandboxCredentialMode`: `DENY` (`"deny"`) bloquea
+la lectura del archivo, o elimina la variable; `MASK` (`"mask"`) muestra a los comandos en el sandbox
+un marcador que el proxy sustituye por el valor real a la salida. En macOS y Windows, mask funciona
+como deny para los archivos.
+
+`SandboxCredentialFileEntry` (`path` y `mode` son obligatorios; el constructor `(path, mode)` solo
+define esos dos):
+
+| Componente | Tipo | Descripción |
+|-----------|------|-------------|
+| `path` | `String` | Ruta al archivo o directorio. Obligatorio |
+| `mode` | `SandboxCredentialMode` | `DENY` o `MASK`. Obligatorio |
+| `extract` | `String` | Expresión regular cuyo primer grupo marca cada valor que enmascarar, en lugar de enmascarar el archivo entero. Solo mask |
+| `onExtractNoMatch` | `SandboxExtractNoMatch` | Cuando nada coincide: `WARN` (por defecto) deja el archivo legible tal cual, `DENY` bloquea su lectura, `ERROR` se detiene al configurar el sandbox. Solo mask |
+| `decode` | `SandboxCredentialDecode` | `JWT` para enmascarar JSON Web Tokens. Solo mask |
+| `maskClaims` | `List<String>` | Claims del token que enmascarar en lugar del token entero. Requiere `decode`. Solo mask |
+| `maskDuplicates` | `Boolean` | Enmascara también las copias de cada valor encontradas en otras partes del archivo. Solo mask |
+| `injectHosts` | `List<String>` | Hosts a los que se envía el valor real. Solo mask |
+
+`SandboxCredentialEnvVarEntry` (`name` y `mode` son obligatorios; el constructor `(name, mode)` solo
+define esos dos):
+
+| Componente | Tipo | Descripción |
+|-----------|------|-------------|
+| `name` | `String` | Nombre de la variable. Obligatorio |
+| `mode` | `SandboxCredentialMode` | `DENY` elimina la variable; `MASK` muestra un marcador. Obligatorio |
+| `extract` | `String` | Expresión regular cuyo primer grupo marca cada valor que enmascarar, en lugar de enmascarar el valor entero. Solo mask |
+| `onExtractNoMatch` | `SandboxExtractNoMatch` | Cuando nada coincide: `WARN` (por defecto) deja la variable sin enmascarar, `DENY` la elimina, `ERROR` se detiene al configurar el sandbox. Con `decode` solo se acepta `WARN`. Solo mask |
+| `decode` | `SandboxCredentialDecode` | `JWT` para enmascarar un JSON Web Token. No se puede combinar con `extract`. Solo mask |
+| `maskClaims` | `List<String>` | Claims del token que enmascarar en lugar del token entero. Requiere `decode`. Solo mask |
+| `injectHosts` | `List<String>` | Hosts a los que se envía el valor real. Solo mask |
+
+`SandboxAwsPair(accessKeyIdVar, secretAccessKeyVar, sessionTokenVar)` nombra las variables
+enmascaradas que contienen el ID de la clave de acceso y la clave de acceso secreta (ambas
+obligatorias) y, opcionalmente, el token de sesión; el constructor de dos argumentos omite el token de
+sesión.
+
+`SandboxSigv4Config(streaming, presigned, sigv4a)` fija cómo trata el proxy una petición de AWS que no
+puede volver a firmar, por tipo: subidas en streaming con firmas por fragmento, URL prefirmadas y
+firmas asimétricas SigV4A. Cada uno es un `SandboxSigv4Handling`: `DENY` (`"deny"`, el valor por
+defecto) rechaza la petición y `PASSTHROUGH` (`"passthrough"`) la reenvía sin volver a firmarla.
+
+```java
+SandboxCredentialsConfig credentials = new SandboxCredentialsConfig(
+    List.of(new SandboxCredentialFileEntry("~/.aws/credentials", SandboxCredentialMode.DENY)),
+    List.of(new SandboxCredentialEnvVarEntry("GITHUB_TOKEN", SandboxCredentialMode.MASK)),
+    /* allowPlaintextInject */ null,
+    List.of(new SandboxAwsPair("MY_AWS_KEY_ID", "MY_AWS_SECRET")),
+    new SandboxSigv4Config(SandboxSigv4Handling.PASSTHROUGH, null, null));
+```
+
+#### SandboxRipgrepConfig (desde la 0.2.9)
+
+`SandboxRipgrepConfig(command, args)`: el ejecutable de ripgrep que se ejecuta (obligatorio) y los
+argumentos que se le pasan. `new SandboxRipgrepConfig(command)` no pasa ninguno.
+
+#### Enums
+
+El `getValue()` de cada enum devuelve el valor en el protocolo (también es el serializador JSON), y
+`fromValue(String)` analiza uno y lanza `IllegalArgumentException` ante un valor desconocido.
+
+| Enum | Constantes (valor en el protocolo) |
+|------|------------------------|
+| `SandboxCredentialMode` | `DENY` (`"deny"`), `MASK` (`"mask"`) |
+| `SandboxExtractNoMatch` | `WARN` (`"warn"`), `DENY` (`"deny"`), `ERROR` (`"error"`) |
+| `SandboxCredentialDecode` | `JWT` (`"jwt"`) |
+| `SandboxSigv4Handling` | `DENY` (`"deny"`), `PASSTHROUGH` (`"passthrough"`) |
+
+Un componente obligatorio que es `null` (`path`, `name` o `mode` de una entrada de credencial,
+cualquiera de las dos variables de un `SandboxAwsPair`, el `command` de un `SandboxRipgrepConfig`)
+lanza `NullPointerException` indicando su nombre al construir el record.
+
+#### Fusión con settings
+
+El sandbox llega a la CLI dentro del JSON de `--settings`, como su clave `sandbox`. Cuando
+[`settings()`](#settings) también tiene un bloque `sandbox`, la opción se fusiona sobre él clave por
+clave (desde la 0.2.9; antes la opción reemplazaba el bloque entero, de modo que las claves que solo
+definía `settings`, como `filesystem.denyRead` o `credentials`, se descartaban en silencio):
+
+1. La opción se convierte en JSON omitiendo todos los `null`, de modo que un componente que dejas en
+   `null` nunca sobrescribe `settings`.
+2. Una clave que define la opción reemplaza el valor de `settings`; una clave que omite conserva el
+   valor de `settings`. Los objetos anidados (`network`, `filesystem`, `credentials`,
+   `ignoreViolations`, ...) se fusionan del mismo modo, clave por clave.
+3. En cambio, dos objetos anidados se reemplazan enteros: `ripgrep` y `network.tlsTerminate`. Cada uno
+   describe un comando o un par de certificado y clave, así que mezclar mitades de dos sitios
+   emparejaría el comando o el certificado de un lado con los argumentos o la clave del otro.
+4. Cinco listas se combinan en lugar de reemplazarse: `filesystem.denyRead`, `filesystem.denyWrite`,
+   `network.deniedDomains`, `credentials.files` y `credentials.envVars`. Primero van las entradas de
+   `settings` y después las de la opción, sin cadenas repetidas (los objetos de credencial se conservan
+   todos). Cualquier otra lista que define la opción, como `network.allowedDomains`,
+   `excludedCommands` o la lista de una entrada de `ignoreViolations`, reemplaza la de `settings`,
+   porque combinarla permitiría, eximiría u ocultaría más de lo que eligió la opción.
+5. Dos valores de `settings` se descartan cuando anularían la opción:
+   - `filesystem.disabled: true`, cuando la opción define `filesystem` o alguna entrada de
+     `credentials.files` pero no `filesystem.disabled`. De lo contrario, Claude Code desactivaría el
+     aislamiento del sistema de archivos y sus denegaciones.
+   - `network.httpProxyPort` y `network.socksProxyPort`, cada uno cuando la opción define
+     `network.allowedDomains` (aunque sea una lista vacía), un `network.deniedDomains` no vacío o
+     `network.strictAllowlist(true)`, pero no ese puerto. De lo contrario, el tráfico hacia el proxy
+     propio de los ajustes se saltaría esas listas.
+
+Un valor `sandbox` en `settings` que no es un objeto JSON cuenta como vacío. Las demás claves de
+`settings` (`permissions`, `hooks`, ...) pasan sin cambios.
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+    .settings("""
+        {"permissions": {"allow": ["Read"]},
+         "sandbox": {"filesystem": {"denyRead": ["~/.aws"], "disabled": true},
+                     "network": {"allowedDomains": ["a.example.com"], "httpProxyPort": 8080}}}
+        """)
+    .sandbox(SandboxSettings.builder()
+        .enabled(true)
+        .network(SandboxNetworkConfig.builder()
+            .allowedDomains(List.of("b.example.com"))
+            .build())
+        .filesystem(SandboxFilesystemConfig.denyingRead(List.of("~/.ssh")))
+        .build())
+    .build();
+
+// --settings {"permissions":{"allow":["Read"]},
+//             "sandbox":{"filesystem":{"denyRead":["~/.aws","~/.ssh"]},
+//                        "network":{"allowedDomains":["b.example.com"]},
+//                        "enabled":true}}
+```
+
+Con `sandbox` definido y `settings` en null, una entrada `"settings"` de `extraArgs` aporta los ajustes
+con los que fusionar (un valor en blanco cuenta como ninguno), y nunca se envía como una segunda
+bandera `--settings`, lo que antes reemplazaba el valor fusionado. Cuando `settings` está definido,
+esa entrada se ignora.
 
 ### plugins()
 
@@ -1000,7 +1304,7 @@ Carga plugins de Claude Code desde directorios locales.
 ))
 ```
 
-Cada plugin `local` se convierte en `--plugin-dir <path>`. Cualquier otro `type` hace que `connect()` lance `IllegalArgumentException` (desde la 0.2.6; antes se omitía). Consulta [Sistema de plugins](./feature-plugin-system.md).
+Cada plugin `local` se convierte en `--plugin-dir=<path>`; una ruta null hace que `connect()` lance `CLIConnectionException` (desde la 0.2.9). Cualquier otro `type` hace que `connect()` lance `IllegalArgumentException` (desde la 0.2.6; antes se omitía). Consulta [Sistema de plugins](./feature-plugin-system.md).
 
 ### outputFormat()
 
@@ -1020,7 +1324,7 @@ Formato de salida estructurada (estilo Messages API).
 ))
 ```
 
-El esquema se envía como `--json-schema`. Uno que no se puede serializar hace fallar `connect()` con
+El esquema se envía como `--json-schema=<json>`. Uno que no se puede serializar hace fallar `connect()` con
 `CLIConnectionException` en lugar de descartarse.
 
 ### enableFileCheckpointing()

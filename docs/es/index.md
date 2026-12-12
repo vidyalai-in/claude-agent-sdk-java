@@ -47,6 +47,9 @@ conversaciones complejas de varios turnos.
   - Métodos de control
   - Gestión de sesiones
   - Seguridad entre hilos
+  - `waitForBackgroundAgents`: `receiveResponse()` sigue leyendo hasta que Claude está inactivo y entrega los turnos que desencadenan los subagentes en segundo plano
+  - `disconnect()` desde dentro de un bucle `receiveResponse()` lo termina sin error
+  - La advertencia que registra `close()` cuando tiene que detener un CLI que sigue en ejecución
   - Ejemplos completos
 
 - **[Opciones de configuración](./feature-configuration-options.md)**: guía completa del builder ClaudeAgentOptions
@@ -57,6 +60,8 @@ conversaciones complejas de varios turnos.
   - Configuración del modelo
   - Variables de entorno, y las que el propio SDK establece
   - `verbatimPrompts`: entregar los prompts sin expansión de `@path` ni comandos slash
+  - Ajustes del sandbox: reglas del sistema de archivos, inyección de credenciales (archivos, variables de entorno, pares de AWS, SigV4), ripgrep, terminación TLS, lista de permitidos estricta; `builder()` en `SandboxSettings` y `SandboxNetworkConfig`
+  - La opción `sandbox` fusionada clave por clave en el bloque `sandbox` de `settings`
   - Hooks y callbacks
   - Ejemplos completos de los patrones habituales
 
@@ -68,6 +73,7 @@ conversaciones complejas de varios turnos.
   - DeferredToolUse en ResultMessage; campo de estado HTTP `apiErrorStatus`
   - ConversationResetMessage: la conversación se reemplazó a mitad de sesión (por ejemplo, `/clear`)
   - Origen del mensaje: distinguir tus propios turnos de los inyectados por la sesión
+  - Varios `ResultMessage` en un mismo `receiveResponse()` con `waitForBackgroundAgents`
   - Bloques de contenido (Text, Thinking, ToolUse, ToolResult)
   - Coincidencia de patrones
   - Ejemplos y buenas prácticas
@@ -105,6 +111,7 @@ conversaciones complejas de varios turnos.
   - Reanudación con truncado (`resumeSessionAt` / `resumeDropsTurn`): rebobina con seguridad a un punto anterior
   - Tipos SDKSessionInfo (con tag, createdAt y fileSize anulable) y SessionMessage
   - Paginación con offset y compatibilidad con worktree
+  - Cómo se encuentran las sesiones de un directorio, incluidas las rutas de más de 200 caracteres (un directorio con sufijo hash solo se usa cuando sus sesiones registran esta ruta)
 
 - **[Session Store](./feature-session-store.md)**: replica transcripciones a S3 / Postgres / Redis / back-ends propios
   - Protocolo del adaptador `SessionStore` con variantes síncrona y asíncrona (`CompletableFuture`)
@@ -114,7 +121,8 @@ conversaciones complejas de varios turnos.
   - API de mutación: `renameSessionViaStore`, `tagSessionViaStore`, `deleteSessionViaStore`, `forkSessionViaStore`
   - `importSessionToStore` para reproducir de local a store; `MirrorErrorMessage` para fallos de anexado no fatales
   - Conjunto público de pruebas `SessionStoreConformance` (14 contratos, independiente del framework)
-  - Reanudar desde un store (el subproceso recibe un `CLAUDE_CONFIG_DIR` temporal); agrupador del espejo de transcripciones
+  - Reanudar desde un store (el subproceso recibe un `CLAUDE_CONFIG_DIR` temporal y conserva el inicio de sesión del almacén de credenciales del sistema operativo mediante `CLAUDE_SECURESTORAGE_CONFIG_DIR`); agrupador del espejo de transcripciones
+  - `continueConversation` con un store que no tiene nada que continuar inicia una sesión nueva (con un store nunca se pasa `--continue`)
 
 - **[Skills](./feature-skills.md)**: opción `skills` de nivel superior para la sesión principal
   - Tres modos: `skillsAll()`, `skills(List)`, `skills(List.of())`
@@ -142,7 +150,7 @@ conversaciones complejas de varios turnos.
   - `HookOutput.Builder.extraField(...)` para claves de salida que el builder no modela
   - Los 21 tipos de salida específica de hook (por ejemplo, el `additionalContext` de un hook Stop hace que el modelo siga trabajando)
   - `updatedToolOutput` de PostToolUse (sustituye la salida de cualquier herramienta) y `updatedMCPToolOutput`
-  - `PermissionDecision.DEFER` y `DeferredToolUse` en ResultMessage
+  - `PermissionDecision.DEFER` y `DeferredToolUse` en ResultMessage; una llamada a herramienta diferida que se reanuda llega a tus hooks y a `canUseTool`
   - `includeHookEvents` y el flujo de HookEventMessage
   - Ejemplos para casos de uso habituales
 
@@ -151,10 +159,13 @@ conversaciones complejas de varios turnos.
   - Callbacks de permiso personalizados (solo se disparan en decisiones `"ask"`)
   - Sombreado y cómo mantener determinista un callback con `settingSources(List.of())`
   - `ToolPermissionContext` enriquecido (`title`, `displayName`, `description`, `decisionReason`, `blockedPath`)
+  - `askWhenAutoModeCannotCheck` y `ToolPermissionContext.autoModeUnchecked()`: los rechazos del modo automático van a `canUseTool` cuando su comprobación de seguridad no está disponible
+  - Una denegación con un mensaje en blanco se envía como `Permission to use <tool> has been denied.`
   - Ejemplos basados en rutas, en el tiempo y con confirmación del usuario
 
 - **[Eventos de streaming](./feature-streaming-events.md)**: actualizaciones parciales de mensaje en tiempo real
   - Habilitar el streaming
+  - Razonamiento en streaming (razonamiento adaptativo resumido)
   - Procesar eventos de stream
   - Ejemplos de integración con la interfaz
 
@@ -163,6 +174,7 @@ conversaciones complejas de varios turnos.
   - Implementación por defecto
   - Ejemplo de transporte personalizado
   - Rechazo de scripts batch en Windows y la habilitación explícita para instalaciones npm con `claude.cmd`
+  - Valores de opción pasados como un único argumento `--flag=value` (`--settings` y algunas otras siguen siendo dos)
 
 - **[Sistema de plugins](./feature-plugin-system.md)**: cargar plugins de Claude Code
   - `SdkPluginConfig.local(path)` → `--plugin-dir`

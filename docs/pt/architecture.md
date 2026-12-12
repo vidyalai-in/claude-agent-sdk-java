@@ -82,8 +82,9 @@ O SDK segue uma arquitetura em camadas com separação clara de responsabilidade
 - **Métodos principais**:
   - `connect()` — estabelece a conexão
   - `sendMessage()` / `query()` — envia mensagens
-  - `receiveMessages()` / `receiveResponse()` — recebe mensagens
+  - `receiveMessages()` / `receiveResponse()` — recebe mensagens. Com `waitForBackgroundAgents(true)` (desde a 0.2.9), `receiveResponse()` retorna um `UntilIdleIterator` que continua lendo depois de um `ResultMessage` até o CLI informar `idle` (veja [Lendo até ficar ocioso](#lendo-até-ficar-ocioso-waitforbackgroundagents))
   - Métodos de controle: `interrupt()`, `setModel()`, `setPermissionMode()` etc.
+  - `disconnect()` / `close()` de dentro de um loop de recebimento encerram esse loop sem erro
 - **Segurança entre threads**: parcialmente thread-safe, com garantias documentadas. `connect()`, `disconnect()` e `close()` são serializados por um único lock de ciclo de vida (desde a 0.2.6); um `close()` que chega durante `connect()` faz a conexão liberar tudo e lançar `IllegalStateException`
 - **Gerenciamento de recursos**: implementa AutoCloseable para a limpeza correta
 
@@ -108,7 +109,7 @@ O SDK segue uma arquitetura em camadas com separação clara de responsabilidade
   - MCP: `mcpServers()`
   - Agentes: `agents()` (enviados pela requisição initialize via stdin, sem limite de tamanho)
   - Prompt de sistema: `systemPrompt()` — string, `SystemPromptPreset`, `SystemPromptCustom` ou `SystemPromptFile`
-  - Avançado: `sandbox()`, `outputFormat()`, `enableFileCheckpointing()`, `forwardSubagentText()`, `verbatimPrompts()`
+  - Avançado: `sandbox()` (mesclado chave por chave no bloco `sandbox` de `settings` desde a 0.2.9), `outputFormat()`, `enableFileCheckpointing()`, `forwardSubagentText()`, `verbatimPrompts()`, `askWhenAutoModeCannotCheck()`, `waitForBackgroundAgents()`
 
 **Padrão de design**: Builder + objeto imutável
 
@@ -121,9 +122,11 @@ O SDK segue uma arquitetura em camadas com separação clara de responsabilidade
   - Callbacks de hook
   - Callbacks de permissão de ferramentas
   - Streaming de mensagens
-  - Handshake de inicialização (inclui hooks, definições de agente, `excludeDynamicSections`, `systemPromptSnapshot`, a lista de skills permitidas e `forwardSubagentText`)
+  - Handshake de inicialização (inclui hooks, definições de agente, `excludeDynamicSections`, `systemPromptSnapshot`, a lista de skills permitidas, `forwardSubagentText` e, desde a 0.2.9, `askWhenAutoModeCannotCheck`, enviado apenas quando true)
   - **Marcação de prompts**: com `verbatimPrompts`, toda mensagem de usuário que o `streamInput()` escreve recebe `client_composed: true` (`stampUserMessage`, que copia em vez de modificar); o `ClaudeSDKClient` marca as próprias escritas da mesma forma
-  - **Acompanhamento do fim da execução**: decide quando o stdin pode ser fechado a partir dos quadros `session_state_changed` do CLI, do livro-razão de tarefas em voo e de um teto entre turnos, e descarta os quadros de estado `sdk_host_only` que o SDK solicitou (veja [Ciclo de vida do stdin](#ciclo-de-vida-do-stdin-e-o-fim-de-uma-execução))
+  - **Acompanhamento de prompts** (desde a 0.2.9, apenas com `readUntilIdle`, ou seja, `waitForBackgroundAgents`): `trackPrompt()` dá a toda mensagem de usuário um `uuid` (mantendo um de string não vazia que quem chama tenha definido, em uma cópia) e o registra como não respondido até que um resultado o responda; veja [Lendo até ficar ocioso](#lendo-até-ficar-ocioso-waitforbackgroundagents)
+  - **Acompanhamento do fim da execução**: decide quando o stdin pode ser fechado a partir dos quadros `session_state_changed` do CLI, do livro-razão de tarefas em voo e de um teto entre turnos, e descarta os quadros de estado `sdk_host_only` que o SDK solicitou, a menos que `readUntilIdle` os mantenha para `receiveResponse()` (veja [Ciclo de vida do stdin](#ciclo-de-vida-do-stdin-e-o-fim-de-uma-execução))
+  - **Respostas de permissão**: passa `autoModeUnchecked` ao contexto do `canUseTool` (true apenas para um `true` JSON na requisição, lido pelo `StrictBooleanDeserializer`) e, desde a 0.2.9, envia um `PermissionResultDeny` cuja mensagem é nula, vazia ou só espaços como `"Permission to use <tool> has been denied."`, porque o CLI pode colocar a mensagem em um resultado de ferramenta de erro e a API recusa um vazio
   - Gerenciamento do ciclo de vida dos servidores MCP
   - **Substituição por um erro acionável**: acompanha a carga útil do resultado de erro mais recente
     enquanto lê o fluxo; quando um `ProcessException` vem depois de um resultado com `is_error=true`,
@@ -185,7 +188,10 @@ O SDK segue uma arquitetura em camadas com separação clara de responsabilidade
   - Delimitação do stdout NDJSON apenas em `\n`: uma linha completa que começa com `{` mas não é exatamente um objeto JSON lança `CLIJSONDecodeException`; as demais linhas que não são JSON são ignoradas (veja [Camada de transporte → Delimitação de linhas](./feature-transport-layer.md#delimitação-de-linhas-e-contrapressão-026))
   - O stderr só é redirecionado quando há um `stderrCallback`; caso contrário, é herdado da JVM. As linhas redirecionadas são delimitadas como o SDK Python as delimita, com isolamento de exceções por linha (um callback que lança não mata o laço de leitura)
   - Falhas ao iniciar o processo: apenas um executável ausente é `CLINotFoundException`; qualquer outra falha é `CLIConnectionException` com a causa encadeada
-  - `close()` com tempo limitado: 5 s para o lock de escrita, 5 s para o CLI sair após o EOF no stdin, SIGTERM e depois 5 s, SIGKILL e depois 5 s. Uma interrupção não encurta nenhuma etapa: quem chama interrompido ainda envia o EOF no stdin e aguarda o período de tolerância, e a flag é definida de novo ao retornar
+  - `close()` com tempo limitado: 5 s para o lock de escrita, 5 s para o CLI sair após o EOF no stdin, SIGTERM e depois 5 s, SIGKILL e depois 5 s. Uma interrupção não encurta nenhuma etapa: quem chama interrompido ainda envia o EOF no stdin e aguarda o período de tolerância, e a flag é definida de novo ao retornar. Desde a 0.2.9, um CLI ainda vivo após o período de tolerância recebe um `WARNING` antes do SIGTERM (`stoppedRunningCliWarning`): ele informa o pid e o período de tolerância, diz que trabalho não concluído, como uma resposta, um subagente ou um comando de shell em segundo plano, foi perdido, e indica ler `ClaudeSDK.query()` até o fim ou `waitForBackgroundAgents(true)`. O fallback para SIGKILL é registrado em `FINE`
+  - **Forma dos argumentos** (desde a 0.2.9): todo valor de opção sai como um único argumento `--flag=value` (`flagWithValue`), de modo que um valor que começa com hífens (um prompt de sistema, um nome de modelo, um diretório) nunca é lido como uma flag própria; apenas os valores fixos `stream-json` continuam separados. As exceções são de dois argumentos de propósito: `--settings` (o Claude Code 2.0.69 e anteriores ignoram `--settings=<value>`; um valor que começa com `-` só pode ser um caminho e recebe o prefixo `./`), o JSON de `--mcp-config` montado a partir de um mapa de servidores, e um `mcpServers` `String`/`Path` ou um valor de `extraArgs` que não começa com `-` (`flagAndValue`; `extraArgs` pode nomear uma flag declarada sem valor, e o CLI rejeita `--flag=value` para essas). Um valor nulo para uma flag que precisa de um (`SystemPromptCustom.prompt`, `SystemPromptFile.path`, um caminho de plugin) lança `CLIConnectionException` nomeando a flag
+  - **Mesclagem do sandbox** (desde a 0.2.9): com `sandbox` definido, a opção é mesclada chave por chave sobre o bloco `sandbox` de `settings` (`mergeSandboxSettings`), em vez de substituí-lo. Objetos aninhados são mesclados, exceto `ripgrep` e `network.tlsTerminate`, que são substituídos por inteiro; `filesystem.denyRead`, `filesystem.denyWrite`, `network.deniedDomains`, `credentials.files` e `credentials.envVars` são combinados (entradas de settings primeiro, strings repetidas descartadas); qualquer outra chave que a opção define prevalece. `filesystem.disabled: true` e as portas de proxy de `settings` são descartados quando desfariam a opção. A entrada `"settings"` de `extraArgs` substitui um `settings` nulo e, nesse caso, nunca é enviada como uma segunda flag `--settings`
+  - `--continue` só é enviado sem um `sessionStore` (desde a 0.2.9): com um, uma sessão que o store tem já foi reescrita para `--resume` pelo [SessionResume](#sessionresume-interno), e um store sem nada para continuar inicia uma sessão nova, em vez de o CLI continuar uma transcrição local que o store nunca viu
   - Limpeza automática do processo
   - **Shutdown hook da JVM**: um `ConcurrentHashMap.newKeySet()` estático acompanha cada `Process`
     criado; um `Runtime.addShutdownHook` registrado na inicialização da classe chama `destroy()` em
@@ -317,15 +323,27 @@ O SDK segue uma arquitetura em camadas com separação clara de responsabilidade
   subprocesso do CLI possa retomar a partir do disco local.
 - **Fluxo**:
   1. Carrega as entradas via `store.loadAsync()` (ou escolhe a sessão não lateral modificada mais
-     recentemente, no caso de `continueConversation`).
+     recentemente, no caso de `continueConversation`). Quando o store não tem nada para retomar ou
+     continuar, nada é materializado; desde a 0.2.9, o transporte então omite `--continue`, de modo
+     que `continueConversation` inicia uma sessão nova.
   2. Escreve o JSONL num diretório temporário organizado como `~/.claude/`.
   3. Copia `.credentials.json` (com `refreshToken` removido para impedir consumo de token a partir do
      diretório temporário) e `.claude.json`. No macOS, quando nenhum `CLAUDE_CONFIG_DIR`,
      `ANTHROPIC_API_KEY` ou `CLAUDE_CODE_OAUTH_TOKEN` está definido, o login é lido do Keychain
-     (`security find-generic-password`), como no SDK Python.
+     (`security find-generic-password`), como no SDK Python. Essa cópia é o que os CLIs anteriores a
+     `CLAUDE_SECURESTORAGE_CONFIG_DIR` usam como alternativa.
   4. Materializa transcrições de subagente e arquivos laterais `.meta.json` quando o store implementa
      `listSubkeys`.
-  5. Cria o CLI com `CLAUDE_CONFIG_DIR=<temp dir>`.
+  5. Cria o CLI com `CLAUDE_CONFIG_DIR=<temp dir>` (`applyMaterializedOptions`, que também define
+     `resume` e limpa `continueConversation`). Desde a 0.2.9, também define
+     `CLAUDE_SECURESTORAGE_CONFIG_DIR`, para que o CLI procure seu login no armazenamento de
+     credenciais do sistema operacional sob o diretório de configuração de quem chama, e não sob o
+     temporário. Precedência: um `CLAUDE_SECURESTORAGE_CONFIG_DIR` em `options.env` é mantido como
+     está; caso contrário, é usado um `CLAUDE_CONFIG_DIR` em `options.env` (`""` se o valor for
+     nulo); caso contrário, um `CLAUDE_SECURESTORAGE_CONFIG_DIR` herdado é deixado passar; caso
+     contrário, é usado o `CLAUDE_CONFIG_DIR` herdado, ou `""` (a entrada padrão) quando ele não está
+     definido. Uma variável em `options.env` vence uma herdada, então um valor herdado não consegue
+     selecionar o login de outra conta.
   6. Limpa ao desconectar, com nova tentativa em travas transitórias de antivírus/indexador do
      Windows.
 
@@ -518,12 +536,15 @@ User Code
     │               │
     │               ├─► Blocks until message available
     │               ├─► Returns messages until ResultMessage
+    │               │     (waitForBackgroundAgents: until the CLI reports idle)
     │               └─► Auto-closes iterator
     │
     └─► client.close()
             │
-            ├─► Close QueryHandler
+            ├─► Close QueryHandler (a receive loop still running ends, no error)
             ├─► Close Transport
+            │       ├─► stdin EOF, wait up to 5 s for the CLI to exit
+            │       └─► still running: log one WARNING, SIGTERM, then SIGKILL
             └─► Cleanup resources
 ```
 
@@ -613,6 +634,20 @@ os prompts são escritos. Fechar cedo demais não é inofensivo, e o fechamento 
 simplesmente ser adiado para `close()`: o CLI em modo stream-json sai **somente** com EOF no stdin,
 então isso travaria um `query()` de uso único para sempre.
 
+**Um stream que não escreve nenhum prompt** (desde a 0.2.9). Retomar uma sessão cuja chamada de
+ferramenta um hook adiou não envia nenhum prompt: o CLI executa de novo a chamada adiada por conta
+própria, e essa nova execução precisa dos hooks, do `canUseTool` e dos servidores MCP do SDK do app.
+Assim, quando o `streamInput()` termina sem ter escrito nada, ele só espera se o CLI informar uma
+execução em andamento (`cliHasRunUnderWay()`): o estado `session_state_changed` mais recente é
+`running` ou `requires_action` ou, antes de qualquer quadro desse tipo ter sido lido, a resposta do
+`initialize` tem `resumes_deferred_tool: true` ou um desses estados como seu `session_state`. Ele
+então define `waitsWithoutPrompt`, o que permite que **qualquer** `idle` encerre a execução, já que
+nenhum resultado para um prompt nosso vai chegar. Sem nenhuma execução informada, o stdin fecha
+imediatamente, como antes. O Python também acrescenta `--await-initialize` automaticamente, mas
+apenas para o CLI que ele empacota; o SDK Java não traz nenhum CLI e nunca o acrescenta, então quem
+chama, no Claude Code 2.1.261 ou posterior, o passa como `extraArgs` `"await-initialize"` com valor
+nulo.
+
 A sutileza é que **um quadro `result` encerra um turno, não a execução**. Um subagente em segundo plano
 continua rodando além dele e, quando termina, sua conclusão acorda o pai para um turno de
 continuação. As requisições de hook, de permissão e de MCP do SDK desse turno também precisam do
@@ -629,7 +664,9 @@ respeita envia quadros `system` / `session_state_changed` marcados com `sdk_host
 permanece `running` enquanto um agente em segundo plano estiver vivo ou sua conclusão ainda tiver
 direito a um turno, `requires_action` enquanto espera pelo host, e informa `idle` quando nenhum turno
 adicional é devido. O leitor acompanha o estado mais recente e **descarta os quadros marcados com
-`sdk_host_only`** antes que cheguem ao consumidor. Quadros não marcados — enviados porque quem chama
+`sdk_host_only`** antes que cheguem ao consumidor, exceto com `readUntilIdle`
+(`waitForBackgroundAgents`), em que eles permanecem na fila para `receiveResponse()` e apenas
+`receiveMessages()` os ignora. Quadros não marcados — enviados porque quem chama
 optou por recebê-los com `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS` — determinam o fim da execução da
 mesma forma e são repassados.
 
@@ -654,7 +691,8 @@ result frame
 
 session_state_changed
     ├─ "idle" after a result  ─►  end the run, unless the ledger is non-empty
-    ├─ "idle" before a result ─►  nothing (the prompt's run has not produced a result yet)
+    ├─ "idle" before a result ─►  nothing (the prompt's run has not produced a result yet),
+    │                             unless streamInput wrote no prompt (waitsWithoutPrompt): end the run
     ├─ "requires_action"      ─►  reopen the run if it had ended; stop the ceiling
     └─ "running" (or other)   ─►  reopen the run if it had ended; restart the ceiling if past a result
 ```
@@ -719,6 +757,62 @@ anterior de um iterador de prompts com várias mensagens ainda encerra a execuç
 prompt posterior já está enfileirado no lado do CLI, então requisições de controle desse turno
 posterior podem encontrar o stdin fechado. Prompts de mensagem única e em string, os formatos comuns
 de uso único, estão totalmente cobertos.
+
+### Lendo até ficar ocioso (`waitForBackgroundAgents`)
+
+O mecanismo de fim de execução acima decide quando o *stdin* é fechado. O `ClaudeSDKClient` nunca
+fecha o stdin entre prompts, então, para o client, a pergunta é outra: onde `receiveResponse()`
+deve parar. Por padrão, ele para no primeiro `ResultMessage`, o que deixa o turno de continuação de
+um subagente em segundo plano para a próxima leitura, ou o perde para `disconnect()`. Desde a 0.2.9,
+`waitForBackgroundAgents(true)` move essa parada para o ponto em que o CLI informa `idle`.
+
+`ClaudeSDKClient.connect()` passa a opção ao `QueryHandler` como `readUntilIdle`; `ClaudeSDK.query()`
+sempre passa `false`. Com ela ativada:
+
+- **Quadros.** O leitor mantém os quadros `session_state_changed` `sdk_host_only` na fila. O iterador
+  de `receiveMessages()` os ignora (`isHostOnlyFrame`), então eles nunca chegam ao app;
+  `receiveResponse()` os consome sem entregá-los.
+- **Estado do lado do consumidor.** `receiveFrame(deadline, stop)` tira o próximo quadro bruto da
+  fila. Ele espera numa condição `messageArrived` em vez de um take bloqueante, de modo que um prazo
+  ou uma verificação de parada nunca tira um quadro que depois não consiga devolver. Ao entregar cada
+  quadro, ele atualiza `consumedSessionState`, o estado segundo o último quadro que o *consumidor*
+  tirou, e não a posição do leitor, que vai à frente. Depois que o handler é fechado, ele retorna
+  `null`, que é como `disconnect()` dentro do loop encerra a resposta sem erro.
+- **Contabilidade de prompts.** `trackPrompt()` dá a cada mensagem de usuário um `uuid` e o adiciona
+  a `pendingPrompts`. Um resultado remove os prompts que ele nomeia em `user_message_uuids` (ou
+  `user_message_uuid`). Para um CLI cujos resultados não nomeiam prompts, cada resultado que um
+  prompt do próprio app iniciou (sem `origin`, ou com origin do tipo `human`) responde ao mais
+  antigo, e um `idle` sem nenhum prompt escrito desde a última resposta limpa todos. Um quadro
+  `command_lifecycle` que informa um prompt como `completed`, `cancelled` ou `discarded` o marca para
+  ser descartado no próximo resultado ou `idle`, de modo que um prompt que o CLI descartou (digamos,
+  bloqueado por um hook `UserPromptSubmit`) não encerra toda resposta posterior no seu primeiro
+  resultado.
+
+O `ClaudeSDKClient.UntilIdleIterator` conduz a espera. Ela termina:
+
+- no primeiro resultado, se o CLI não informa estado de sessão algum;
+- num resultado que responde a um dos prompts desta chamada enquanto outro prompt está sem resposta
+  ou enfileirado (`queued_turn_count > 0`); esse fica para a próxima chamada;
+- num resultado ou num `idle` lido entre turnos, quando o CLI está ocioso. Outros quadros nunca a
+  encerram, mesmo enquanto o estado indica `idle`;
+- 5 segundos (`idleResultGrace`) após um `idle`, se o prompt desta própria chamada ainda não tiver
+  iniciado um turno até lá, ou se um `idle` chegar dentro de um turno e o resultado dele não vier em
+  seguida (algumas versões do CLI enviam `idle` logo antes do resultado);
+- após `interrupt()`, num `idle` sem nenhum prompt pendente, mesmo sem nenhum resultado lido;
+- quando um prompt posterior é enviado, depois que esta chamada já leu a própria resposta;
+- no fim do stream, ou quando o client se desconecta;
+- quando `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (`QueryHandler.runEndCeiling`, o mesmo valor e
+  padrão do teto de fim de execução) se passa entre turnos. O relógio recomeça a cada resultado, a
+  cada `running` e quando o último agente em segundo plano rastreado termina. Ele fica desligado
+  durante um turno (um quadro `system`/`init`, ou um quadro `assistant` ou `stream_event` da thread
+  principal, abre um), enquanto o estado é `requires_action`, e enquanto um agente ou workflow em
+  segundo plano do livro-razão de tarefas está em execução.
+
+Cada passo é executado quando a próxima mensagem é pedida, como aconteceria num gerador Python, de
+modo que o que o corpo do loop faz com uma mensagem (enviar outro prompt, chamar `interrupt()`) é
+visto antes de o iterador decidir se aquela mensagem encerrou a resposta, e o tempo que o corpo gasta
+não conta contra um prazo. Shells em segundo plano não estão no livro-razão e o Claude Code não se
+informa ocupado por causa deles, então eles não são aguardados.
 
 ## Modelo de concorrência
 
@@ -791,8 +885,21 @@ ClaudeAgentOptions
     ├── SystemPromptPreset (record)
     ├── SdkBeta (enum)
     ├── SettingSource (enum)
-    ├── SandboxSettings (record)
-    │       └── ignoreViolations: SandboxIgnoreViolations (command pattern → substrings)
+    ├── SandboxSettings (record, builder())
+    │       ├── network: SandboxNetworkConfig (record, builder())
+    │       │       └── tlsTerminate: SandboxTlsTerminateConfig (record)      - since 0.2.9
+    │       ├── ignoreViolations: SandboxIgnoreViolations (command pattern → substrings)
+    │       ├── filesystem: SandboxFilesystemConfig (record)                  - since 0.2.9
+    │       ├── credentials: SandboxCredentialsConfig (record)                - since 0.2.9
+    │       │       ├── files: List<SandboxCredentialFileEntry> (record)
+    │       │       ├── envVars: List<SandboxCredentialEnvVarEntry> (record)
+    │       │       │       (both: mode SandboxCredentialMode {DENY, MASK},
+    │       │       │        onExtractNoMatch SandboxExtractNoMatch {WARN, DENY, ERROR},
+    │       │       │        decode SandboxCredentialDecode {JWT})
+    │       │       ├── awsPairs: List<SandboxAwsPair> (record)
+    │       │       └── sigv4: SandboxSigv4Config (record)
+    │       │               (streaming / presigned / sigv4a: SandboxSigv4Handling {DENY, PASSTHROUGH})
+    │       └── ripgrep: SandboxRipgrepConfig (record)                        - since 0.2.9
     ├── ThinkingConfig (sealed interface)
     │       ├── ThinkingConfigAdaptive (record)
     │       ├── ThinkingConfigEnabled (record)
@@ -813,7 +920,11 @@ ClaudeAgentOptions
 PermissionResult (sealed interface)
     ├── PermissionResultAllow (record)
     └── PermissionResultDeny (record)
-            └── reason: String
+            ├── message: String   (blank → "Permission to use <tool> has been denied." on the wire, since 0.2.9)
+            └── interrupt: boolean
+
+ToolPermissionContext (record)       - canUseTool's third argument
+    └── autoModeUnchecked: boolean   (since 0.2.9; see askWhenAutoModeCannotCheck)
 ```
 
 ### Tipos de hook

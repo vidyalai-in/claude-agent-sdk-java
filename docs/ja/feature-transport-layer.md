@@ -41,7 +41,8 @@ Transport transport = new SubprocessCLITransport(options);
 - stderr コールバックのサポート
 - 自動的な後片づけ
 - 猶予期間を設けた穏当なシャットダウン（stdin の EOF 後、SIGTERM を送る前に、サブプロセスが
-  セッションファイルをフラッシュするのを待ちます）
+  セッションファイルをフラッシュするのを待ちます。まだ実行中の CLI を停止しなければならない場合は
+  `WARNING` をログに出します。下記の**時間制限付きの `close()`** を参照）
 - 既定で `CLAUDE_CODE_ENTRYPOINT=sdk-java` を設定（`ClaudeAgentOptions.env()` で上書き可能）
 - 呼び出し側の `env()` または継承した環境が（大文字小文字を問わず）すでにその名前を持つ場合を除き、
   `CLAUDE_CODE_SDK_READS_SESSION_STATE=1` を設定します。これにより CLI は `sdk_host_only` の印が付いた
@@ -56,25 +57,30 @@ Transport transport = new SubprocessCLITransport(options);
   が有効なのに CLI が 2.1.248 より古い（`client_composed` を無視する）場合や、バージョンを報告しない
   （`unknown` と表示されます）場合にも警告します。`CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK` を設定すると
   この確認は無効になります。
-- `settings` と `sandbox` の両方が設定されている場合、それらを 1 つの `--settings` 値にマージします。設定を
-  読み込めない場合は、それを落とすのではなく `connect()` を `CLIConnectionException` で失敗させます。
-  [設定オプション → settings()](./feature-configuration-options.md#settings) を参照してください。
+- `sandbox` オプションを `settings` の `sandbox` ブロックへキーごとにマージし（0.2.9 以降。以前はブロックを
+  置き換えていました）、その結果を 1 つの `--settings` 値として送ります。設定を読み込めない場合は、それを
+  落とすのではなく `connect()` を `CLIConnectionException` で失敗させます。
+  [設定オプション → sandbox()](./feature-configuration-options.md#sandbox) と
+  [settings()](./feature-configuration-options.md#settings) を参照してください。
 
 ### CLI フラグの転送
 
-`SubprocessCLITransport.buildCommand()` は `ClaudeAgentOptions` を CLI フラグへ変換します。最近の
+`SubprocessCLITransport.buildCommand()` は `ClaudeAgentOptions` を CLI フラグへ変換します。0.2.9 以降、
+オプションの値は 1 つの `--flag=value` 引数としてフラグにつなげられます。例外については
+[`--flag=value` 形式のオプション値](#--flagvalue-形式のオプション値029)を参照してください。最近の
 オプションに関係する主なフラグは次のとおりです：
 
 | オプション | CLI フラグ | 備考 |
 |---|---|---|
 | `sessionStore(...)` | `--session-mirror` | `sessionStore != null` のときに追加されます。CLI に stdout へ `transcript_mirror` フレームを出すよう指示し、SDK がそれを取り出して設定済みの `SessionStore` へ転送します。 |
-| `thinking(ThinkingConfigAdaptive(SUMMARIZED))` | `--thinking adaptive --thinking-display summarized` | `--thinking-display` が転送されるのは `Adaptive` と `Enabled` の設定のときだけです（しかも `display != null` のときのみ）。`Disabled` は決して出しません。 |
-| `thinking(ThinkingConfigEnabled(20000, OMITTED))` | `--max-thinking-tokens 20000 --thinking-display omitted` | `display` が設定されている場合、両方のフラグが一緒に出ます。 |
-| `systemPrompt(SystemPromptCustom.of(p, …))` | `--system-prompt <p>` | 普通の文字列と同じです。`snapshot` は代わりに `initialize` リクエストで送られます。 |
-| `plugins(List.of(SdkPluginConfig.local(dir)))` | `--plugin-dir <dir>` | `local` プラグインごとに 1 つ。それ以外の種類は `IllegalArgumentException` を投げます（0.2.6 より前はスキップされていました）。 |
-| `thinking(ThinkingConfigEnabled(0))` | `--max-thinking-tokens 0` | Python SDK と同様、予算 0 も受け付けて送ります。 |
+| `thinking(ThinkingConfigAdaptive(SUMMARIZED))` | `--thinking=adaptive --thinking-display=summarized` | `--thinking-display` が転送されるのは `Adaptive` と `Enabled` の設定のときだけです（しかも `display != null` のときのみ）。`Disabled` は決して出しません。 |
+| `thinking(ThinkingConfigEnabled(20000, OMITTED))` | `--max-thinking-tokens=20000 --thinking-display=omitted` | `display` が設定されている場合、両方のフラグが一緒に出ます。 |
+| `systemPrompt(SystemPromptCustom.of(p, …))` | `--system-prompt=<p>` | 普通の文字列と同じです。`snapshot` は代わりに `initialize` リクエストで送られます。null の `p` は `CLIConnectionException` を投げます（0.2.9 以降）。 |
+| `plugins(List.of(SdkPluginConfig.local(dir)))` | `--plugin-dir=<dir>` | `local` プラグインごとに 1 つ。それ以外の種類は `IllegalArgumentException` を投げます（0.2.6 より前はスキップされていました）。null の `dir` は `CLIConnectionException` を投げます（0.2.9 以降）。 |
+| `thinking(ThinkingConfigEnabled(0))` | `--max-thinking-tokens=0` | Python SDK と同様、予算 0 も受け付けて送ります。 |
+| `continueConversation(true)` | `--continue` | `sessionStore` がない場合のみ（0.2.9 以降）。ストアがある場合、SDK は続行するセッションをストアから解決し、`--resume=<id>` で再開します。ストアに続行するものがない場合（セッションがない、またはサイドチェーンしかない）、セッションは新しく始まります。0.2.9 より前は CLI が `--continue` を受け取り、cwd の最新のローカルトランスクリプトを継続していたため、それはストアが一度も見ていないものである可能性がありました。 |
 | `maxTurns(0)`、`model("")`、`fallbackModel("")`、`permissionPromptToolName("")`、`resume("")`、`sessionId("")`、`settings("")`、`mcpServersJson("")` | *（なし）* | Python が偽値を省略するのと同様、空文字列と `0` は省略されます（0.2.6 以降）。 |
-| `mcpServers(Map)`、`outputFormat(json_schema)` | `--mcp-config`、`--json-schema` | シリアライズできない値は、フラグを落とす代わりに `CLIConnectionException` で `connect()` を失敗させます。 |
+| `mcpServers(Map)`、`outputFormat(json_schema)` | `--mcp-config <json>`、`--json-schema=<json>` | シリアライズできない値は、フラグを落とす代わりに `CLIConnectionException` で `connect()` を失敗させます。 |
 
 **stderr のパイプ**：stderr がパイプされるのは `options.stderrCallback() != null` のときだけです。
 それ以外の場合、CLI は JVM の stderr を継承します（0.2.6 以降。Python SDK の `stderr=None` と同じ
@@ -95,10 +101,22 @@ I/O エラー）も、黙って握りつぶされる代わりに `FINE` で記�
 1. stdin を閉じるために書き込みロックを取得し、最大 5 秒待ちます。書き込みがまだロックを保持している
    場合は、stdin を閉じずに CLI を停止し、書き込みがロックを手放した後で別のスレッドから stdin を閉じます。
 2. stdin の EOF の後、CLI がセッションファイルをフラッシュできるよう、終了を最大 5 秒待ちます。
-3. SIGTERM を送り、最大 5 秒待ちます。
-4. SIGKILL を送り、最大 5 秒待ちます。
+3. CLI がまだ実行中であれば、`WARNING` を 1 件ログに出し（0.2.9 以降）、SIGTERM を送って最大 5 秒待ちます。
+   警告は CLI の pid と猶予期間を示し、進行中の応答、サブエージェント、バックグラウンドのシェルコマンドなどの
+   未完了の処理が失われたことを伝え、`ClaudeSDK.query()` を最後まで読むか、`waitForBackgroundAgents(true)` を
+   設定して切断前に `receiveResponse()` を最後まで読むよう提案します（[対話的な会話 →
+   バックグラウンドのサブエージェントを待つ](./feature-interactive-conversations.md#バックグラウンドのサブエージェントを待つ)を参照）。
+   その間に CLI が終了していれば何も出力されません。
+4. それでも実行中であれば SIGKILL を送り、最大 5 秒待ちます。この段階は `FINE` でログに出力されます
+   （0.2.9 以降。以前は SIGTERM の段階と同様に `WARNING` でした）。
 5. stderr と stdout のリーダーのエグゼキュータをシャットダウンし（2 秒、その後 1 秒で強制）、その下の
    パイプを閉じます。
+
+段階 3 の警告は次のとおりです：
+
+```
+Claude Code (pid 12345) was still running 5 seconds after its input was closed, so the SDK stopped it. Any unfinished work was lost, such as a reply in progress, a sub-agent or a background shell command. To let background sub-agents finish, read ClaudeSDK.query() to the end, or set ClaudeAgentOptions.waitForBackgroundAgents(true) and read ClaudeSDKClient.receiveResponse() to the end before disconnecting.
+```
 
 割り込みによってこれらの待機が短くなることはありません。`close()` は実行中は割り込みフラグをクリアし、
 戻るときに再び立てます。そのため、フラグが立っている呼び出し元や、途中で割り込まれた呼び出し元でも、
@@ -127,6 +145,63 @@ argv トークン（`--resume=<value>`、`--session-id=<value>`）として出�
 （オプションごとに 1 引数、**シェルは一切介在しません**）、コマンド実行ではなくフラグ注入であり、
 信頼できない入力をこれらのオプションへ転送しているアプリだけに影響します。`buildCommand()` の他所で
 すでに使われている `--setting-sources=` のスタイルと揃っています。
+
+0.2.9 以降、この形式はもはやこの 2 つのオプションに特有のものではありません：すべてのオプション値が
+`--flag=value` として送られます。次の節を参照してください。
+
+### `--flag=value` 形式のオプション値（0.2.9）
+
+**破壊的変更。** 0.2.9 以降、`buildCommand()` は各オプションの値を、以前の 2 つの引数（`--flag`、`value`）
+ではなく、1 つの `--flag=value` 引数としてフラグにつなげます。そうしないと、システムプロンプト、モデル名、
+ディレクトリなどダッシュで始まる値が、CLI にそれ自体オプションとして読まれてしまう可能性があります。
+CLI にとっては、最初の `=` より後ろはすべて値です。空であっても、ダッシュで始まっても、別のオプションの
+ように見えても同じです。これは上記の 0.1.19 の `resume`/`sessionId` の強化を、Python SDK と同様に
+すべてのオプションへ広げたものです（#1501）。
+
+| オプション | 0.2.9 より前 | 0.2.9 以降 |
+|---|---|---|
+| `model("claude-sonnet-5")` | `--model`、`claude-sonnet-5` | `--model=claude-sonnet-5` |
+| `systemPrompt("-v is verbose")` | `--system-prompt`、`-v is verbose` | `--system-prompt=-v is verbose` |
+| `systemPrompt` なし | `--system-prompt`、`""` | `--system-prompt=` |
+| `tools(List.of())` | `--tools`、`""` | `--tools=`（すべてのツールを無効化） |
+| `addDirs(List.of(Path.of("/libs")))` | `--add-dir`、`/libs` | `--add-dir=/libs` |
+| `thinking(new ThinkingConfigDisabled())` | `--thinking`、`disabled` | `--thinking=disabled` |
+
+`--append-system-prompt`、`--system-prompt-file`、`--allowedTools`、`--disallowedTools`、`--max-turns`、
+`--max-budget-usd`、`--task-budget`、`--fallback-model`、`--betas`、`--permission-prompt-tool`、
+`--permission-mode`、`--resume-session-at`、`--resume-drops-turn`、`--setting-sources`、`--plugin-dir`、
+`--max-thinking-tokens`、`--thinking-display`、`--effort`、`--json-schema` も同様です。値を持たない
+フラグ（`--continue`、`--fork-session`、`--include-partial-messages`、`--include-hook-events`、
+`--strict-mcp-config`、`--session-mirror`、`--verbose`）は変わりません。
+
+次のものは 2 つの引数のままです：
+
+| フラグ | 出力 | 理由 |
+|---|---|---|
+| `--output-format`、`--input-format` | `--output-format`、`stream-json` / `--input-format`、`stream-json` | SDK が常に送る固定の値です。 |
+| `--settings`（`settings` オプション、または `sandbox` とマージした設定） | `--settings`、`<value>` | Claude Code 2.0.69 以前は `--settings=<value>` を無視します。`-` で始まる値はファイルパスでしかありえないため、`./<value>` として送られます：同じファイルで、もはやオプションとして読まれることはありません。 |
+| `mcpServers(Map)` からの `--mcp-config` | `--mcp-config`、`<json>` | TypeScript SDK が送るのと同じ形です。JSON は `{` で始まるため、CLI がそれをオプションとして読むことはありません。 |
+| `mcpServers(Path)` または `mcpServersJson(String)` からの `--mcp-config` | `--mcp-config`、`<value>` | マップ形式と同様ですが、`-` で始まる値（パスだけがそうなりえます）はつなげられます：`--mcp-config=<value>`。 |
+| `extraArgs` のエントリ | `--<key>`、`<value>` | `extraArgs` は CLI が値なしで宣言したフラグを指すことがあり、CLI はそれらに対する `--flag=value` を拒否します。`-` で始まる値はつなげられます。[`extraArgs` の値の束縛](#extraargs-の値の束縛0121)を参照してください。 |
+
+**null の値は例外を投げます。** フラグに null として届いた値は、何かを起動する前に、そのフラグ名を示す
+`CLIConnectionException` で `connect()` を失敗させます：
+
+```
+The value for --system-prompt is null. Set it to a string or path, or remove the option.
+```
+
+これは、`prompt` が null の `SystemPromptCustom`（`--system-prompt`）、`path` が null の `SystemPromptFile`
+（`--system-prompt-file`）、`path` が null のローカル `SdkPluginConfig`（`--plugin-dir`）に適用されます。
+未設定のオプションがこのチェックに達することはありません：フラグを送らないか、`systemPrompt` の場合は空の
+値（`--system-prompt=`）を送ります。
+
+**`cliPath` のラッパー。** すべてのコマンドラインの形が変わります。`cliPath` に置いたラッパースクリプトが、
+引数をログに出したり、フィルタしたり、書き換えたりするために `--flag value` のペアを自前で解析している場合は、
+`--flag=value` も受け付ける必要があります。引数をそのまま渡すラッパー（`exec claude "$@"`）は変更不要です。
+
+[Windows のバッチ CLI のオプトイン](#windowsバッチ-cli-のオプトイン0122)を使う場合も、問題のある値がフラグに
+つなげられているとき、引数の検査は引き続きそのフラグ名を示します（`the value of --resume`）。
 
 ### 行の区切りとバックプレッシャー（0.2.6）
 
@@ -280,6 +355,17 @@ ClaudeAgentOptions.builder().resume("Refactor the parser (part 2)").build();
 エントリはマップの反復順で出力されます（0.2.6 以降）。フラグの順序が重要な場合は `LinkedHashMap` を
 渡してください。
 
+0.2.9 で SDK 自身のオプションが `--flag=value` に移行した際も（[`--flag=value` 形式のオプション値](#--flagvalue-形式のオプション値029)を
+参照）、`extraArgs` の通常の値は 2 つの引数の形式のままです：追加の引数は CLI が値なしで宣言したフラグで
+ある可能性があり、CLI はそれらに対する `--flag=value` を拒否するためです。
+
+`sandbox` が設定されている場合、`"settings"` エントリがそれ自体フラグとして送られることはありません
+（0.2.9 以降）。Claude Code は最後の `--settings` フラグしか読まないため、以前は 2 つ目のフラグがマージ済みの
+設定とサンドボックスの値を置き換えていました。代わりに、`settings` オプションが null の場合はエントリの値が
+その代わりに使われてサンドボックスとマージされ、空白の値は設定なしとみなされます。`settings` も設定されて
+いる場合、エントリは破棄されます。[設定オプション → sandbox()](./feature-configuration-options.md#sandbox) を
+参照してください。
+
 ### Windows：バッチ CLI のオプトイン（0.1.22）
 
 npm でインストールした `claude.cmd` から移行できない配備 —— たとえば集中管理されたソフトウェア配布
@@ -360,7 +446,7 @@ POSIX は全体を通して影響を受けません —— cmd.exe の経由が�
 
 ### Skill 名による `--allowedTools` への注入（0.1.22）
 
-上の 3 つの強化は *argv* の境界に関するものでした —— オプションごとに 1 引数、シェルは介在しません。
+上の強化は *argv* の境界に関するものでした —— オプションごとに 1 引数、シェルは介在しません。
 これは違います。**単一の引数の値の内側**での注入です。
 
 `applySkillsDefaults()` は各 `ClaudeAgentOptions.skills(List)` エントリを `Skill(<name>)` に整形し、

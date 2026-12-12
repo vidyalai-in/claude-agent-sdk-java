@@ -21,10 +21,15 @@ var options = ClaudeAgentOptions.builder()
 
 ```java
 record StreamEvent(
-    String eventType,
-    @Nullable Object delta,
-    @Nullable Object data
-) implements Message
+    String uuid,
+    String sessionId,
+    Map<String, Object> event,                 // the raw Anthropic API stream event
+    @Nullable String parentToolUseId,
+    @Nullable String userMessageUuid,
+    @Nullable List<String> userMessageUuids
+) implements Message {
+    String eventType();  // event.get("type"), e.g. "content_block_delta"
+}
 ```
 
 ## 이벤트 종류
@@ -38,6 +43,18 @@ record StreamEvent(
 - `"message_start"` — 메시지 생성 시작
 - `"message_delta"` — 메시지 메타데이터 업데이트
 - `"message_stop"` — 메시지 생성 완료
+
+### 사고 스트리밍
+
+사고는 `delta`의 타입이 `thinking_delta`인 `content_block_delta` 이벤트로 도착합니다. CLI 2.1.287부터는 요청하지 않으면 사고 텍스트가 빠집니다. `thinking_delta` 이벤트는 여전히 도착하지만 텍스트가 비어 있습니다. 요약된 사고는 `thinking` 옵션으로 요청하세요. 현재 모델은 adaptive 방식으로 사고하며 고정 예산(`ThinkingConfigEnabled`)으로는 사고가 전혀 나오지 않을 수 있으므로, `IncludePartialMessagesExample`은 adaptive 사고를 사용하고(0.2.9부터) 사고할지 여부를 모델이 정하게 합니다:
+
+```java
+var options = ClaudeAgentOptions.builder()
+    .includePartialMessages(true)
+    .model("claude-sonnet-5-5")
+    .thinking(new ThinkingConfigAdaptive(ThinkingDisplay.SUMMARIZED))
+    .build();
+```
 
 ## 스트림 이벤트 처리
 
@@ -80,7 +97,7 @@ public class StreamingExample {
     public static void main(String[] args) {
         var options = ClaudeAgentOptions.builder()
             .includePartialMessages(true)
-            .model("claude-sonnet-4-5")
+            .model("claude-sonnet-5-5")
             .build();
 
         try (var client = ClaudeSDK.createClient(options)) {
@@ -107,7 +124,7 @@ public class StreamingExample {
                     
                     case ResultMessage result -> {
                         System.out.println("\n\nComplete!");
-                        System.out.println("Tokens: " + result.usageOutput());
+                        System.out.println("Usage: " + result.usage());
                         return;  // Done
                     }
                     
@@ -171,3 +188,4 @@ while (messages.hasNext()) {
 - [구성 옵션](./feature-configuration-options.md#고급-기능) — includePartialMessages
 - [메시지 타입](./feature-message-types.md#streamevent) — StreamEvent 세부 정보
 - [스트리밍 이벤트 예제](../../examples/src/main/java/examples/StreamingEvents.java)
+- [부분 메시지 예제](../../examples/src/main/java/examples/IncludePartialMessagesExample.java) — 요약된 adaptive 사고와 함께 쓰는 부분 메시지

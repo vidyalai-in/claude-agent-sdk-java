@@ -36,7 +36,7 @@ ThinkingConfig 是一个密封接口，有三种变体：
 
 ### ThinkingConfigAdaptive
 
-使用自适应思考，由系统自动决定使用多少思考。会向 CLI 传递 `--thinking adaptive`。
+使用自适应思考，由系统自动决定使用多少思考。会向 CLI 传递 `--thinking=adaptive`。
 
 ```java
 // Default — no display override
@@ -52,7 +52,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 
 **参数**：
 - `display`（可选，可以为 `null`）—— 参见下文的[思考展示](#思考展示)。设置后会以
-  `--thinking-display <value>` 转发。
+  `--thinking-display=<value>` 转发。
 
 **最适合**：
 - 复杂的推理任务
@@ -62,8 +62,8 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 
 ### ThinkingConfigEnabled
 
-以指定的 token 预算启用思考。会向 CLI 传递 `--max-thinking-tokens <budgetTokens>`。当设置了
-`display` 时，还会传递 `--thinking-display <value>`。
+以指定的 token 预算启用思考。会向 CLI 传递 `--max-thinking-tokens=<budgetTokens>`。当设置了
+`display` 时，还会传递 `--thinking-display=<value>`。
 
 ```java
 // Default — no display override
@@ -78,7 +78,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 ```
 
 **参数**：
-- `budgetTokens`（int）—— 最大思考 token 数（零或更大）。自 0.2.6 起接受 `0`，并以 `--max-thinking-tokens 0` 发送，与 Python SDK 的发送方式一致
+- `budgetTokens`（int）—— 最大思考 token 数（零或更大）。自 0.2.6 起接受 `0`，并以 `--max-thinking-tokens=0` 发送，与 Python SDK 的发送方式一致
 - `display`（可选，可以为 `null`）—— 参见下文的[思考展示](#思考展示)
 
 **抛出**：若 `budgetTokens < 0`，抛出 `IllegalArgumentException`
@@ -91,7 +91,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 
 ### ThinkingConfigDisabled
 
-完全禁用扩展思考。会向 CLI 传递 `--thinking disabled`。
+完全禁用扩展思考。会向 CLI 传递 `--thinking=disabled`。
 
 ```java
 ThinkingConfig config = new ThinkingConfigDisabled();
@@ -110,7 +110,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 ## 思考展示
 
 `ThinkingDisplay` 控制模型是返回思考文本，还是只返回签名块。它会以
-`--thinking-display <value>` 转发给 CLI。
+`--thinking-display=<value>` 转发给 CLI。
 
 ```java
 public enum ThinkingDisplay {
@@ -261,12 +261,14 @@ try (var client = ClaudeSDK.createClient(options)) {
 
     client.sendMessage("Help me debug this algorithm");
     for (Message msg : client.receiveResponse()) {
-        switch (msg) {
-            case ThinkingBlock thinking ->
-                System.out.println("Thinking: " + thinking.thinking());
-            case AssistantMessage assistant ->
-                System.out.println("Response: " + assistant.getTextContent());
-            default -> {}
+        if (msg instanceof AssistantMessage assistant) {
+            for (ContentBlock block : assistant.content()) {
+                if (block instanceof ThinkingBlock thinking) {
+                    System.out.println("Thinking: " + thinking.thinking());
+                } else if (block instanceof TextBlock text) {
+                    System.out.println("Response: " + text.text());
+                }
+            }
         }
     }
 
@@ -426,7 +428,7 @@ public record ThinkingConfigAdaptive(@Nullable ThinkingDisplay display) implemen
 }
 ```
 
-CLI 标志：`--thinking adaptive`（始终）；`--thinking-display <value>`（当 `display != null` 时）。
+CLI 标志：`--thinking=adaptive`（始终）；`--thinking-display=<value>`（当 `display != null` 时）。
 
 ### ThinkingConfigEnabled record
 
@@ -445,7 +447,7 @@ public record ThinkingConfigEnabled(
 
 **抛出**：若 `budgetTokens < 0`，抛出 `IllegalArgumentException`
 
-CLI 标志：`--max-thinking-tokens <budgetTokens>`（始终）；`--thinking-display <value>`
+CLI 标志：`--max-thinking-tokens=<budgetTokens>`（始终）；`--thinking-display=<value>`
 （当 `display != null` 时）。
 
 ### ThinkingConfigDisabled record
@@ -454,7 +456,9 @@ CLI 标志：`--max-thinking-tokens <budgetTokens>`（始终）；`--thinking-di
 public record ThinkingConfigDisabled() implements ThinkingConfig
 ```
 
-CLI 标志：`--thinking disabled`。disabled 变体从不发出 `--thinking-display`。
+CLI 标志：`--thinking=disabled`。disabled 变体从不发出 `--thinking-display`。
+
+自 0.2.9 起，每个标志与其取值会作为一个参数（`--thinking=adaptive`）而不是两个参数（`--thinking`、`adaptive`）传给 CLI。参见[传输层 → 选项值以 `--flag=value` 形式传递](./feature-transport-layer.md#选项值以---flagvalue-形式传递029)。
 
 ### ThinkingDisplay 枚举
 

@@ -11,6 +11,7 @@
 - [接続の管理](#接続の管理)
 - [メッセージの送信](#メッセージの送信)
 - [メッセージの受信](#メッセージの受信)
+  - [バックグラウンドのサブエージェントを待つ](#バックグラウンドのサブエージェントを待つ)
 - [制御メソッド](#制御メソッド)
 - [セッション管理](#セッション管理)
 - [スレッド安全性](#スレッド安全性)
@@ -190,6 +191,10 @@ try (var client = ClaudeSDK.createClient()) {
 
 `canUseTool`、フック、SDK MCP ツールのコールバックの内部からでも、割り込みフラグが立っているスレッドからでも安全です：CLI にはそれでも stdin の EOF と猶予期間が与えられ、フラグは保持されます。呼び出し元のコールバックが処理しているリクエストには応答が返されないままになります。
 
+`receiveResponse()` や `receiveMessages()` のループの内側からでも安全です：[`waitForBackgroundAgents`](#バックグラウンドのサブエージェントを待つ) の有無にかかわらずループはエラーなしで終了し、まだ読んでいないメッセージは破棄されます。別のスレッドのループも同じように終了します。
+
+**猶予期間**：stdin が閉じられると、Claude Code には自ら終了するための 5 秒間が与えられます。その後もまだ実行中の場合（たとえば、まだ応答を書き込んでいる、あるいはバックグラウンドのサブエージェントを実行している）、SDK はそれを停止し、未完了の処理は失われます。0.2.9 以降、これは CLI のプロセス ID を示す 1 件の `WARNING` として（`java.util.logging` を通じて）ログに出力されます。切断する前にバックグラウンドのサブエージェントを終わらせるには、[バックグラウンドのサブエージェントを待つ](#バックグラウンドのサブエージェントを待つ)を参照してください。
+
 ## メッセージの送信
 
 ### sendMessage(String prompt)
@@ -293,9 +298,54 @@ for (Message msg : response) {
 
 **特徴**：
 - メッセージが届くまでブロックする
-- ResultMessage で停止し、自動的にクローズする
+- ResultMessage で停止し、自動的にクローズする（`waitForBackgroundAgents(true)` の場合は、Claude Code がアイドルを報告した時点。[下記](#バックグラウンドのサブエージェントを待つ)を参照）
 - 1 回の応答分のメッセージをすべて返す
 - 待機中に割り込まれると、`receiveMessages()` と同様に `ClaudeSDKException` が投げられる
+- ループ本体または別のスレッドからの `disconnect()` は、エラーなしで早期に終了させる
+
+### バックグラウンドのサブエージェントを待つ
+
+*0.2.9 以降。* デフォルトでは、`receiveResponse()` は最初の `ResultMessage` で止まります。その時点で、Claude がバックグラウンドで開始したサブエージェントがまだ実行中であることがあります。それが終わると、Claude はその結果を処理するために独自のターンを実行し、そのターンのメッセージは次の読み取りを待ちます。サブエージェントがまだ実行中のときに `disconnect()` すると、Claude Code は猶予期間の後に停止され、サブエージェントの処理は失われます。
+
+`waitForBackgroundAgents(true)` を指定すると、Claude Code がまだ処理中であると報告している間、`receiveResponse()` は `ResultMessage` の後も読み続け、バックグラウンドの処理が終わったときに実行されるターンを、その `ResultMessage` オブジェクトも含めて、Claude Code がアイドル状態を報告するまで返します：
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+    .waitForBackgroundAgents(true)
+    .build();
+
+try (var client = ClaudeSDK.createClient(options)) {
+    client.connect();
+    client.query("Launch a background agent to review the tests, then report back.");
+
+    int results = 0;
+    for (Message msg : client.receiveResponse()) {
+        if (msg instanceof AssistantMessage assistant) {
+            System.out.println(assistant.getTextContent());
+        } else if (msg instanceof ResultMessage) {
+            results++;   // one per turn: your prompt's, then each follow-up
+        }
+    }
+    System.out.println("Turns read: " + results);
+}
+```
+
+このオプションを有効にすると変わること：
+
+- 1 つの応答に複数の `ResultMessage` オブジェクトが含まれることがあり、最後のメッセージが常に `ResultMessage` であるとは限りません。ターン間に `interrupt()` を呼び出してから残りを読んだ場合は、1 つも含まれないこともあります。
+- 自分のプロンプトへの回答が届いた後に別のプロンプトを送ると、現在の応答は終わります。新しいプロンプトのターンは次の `receiveResponse()` 呼び出しのものです。
+- SDK が開始を確認したバックグラウンドのサブエージェントやワークフローがまだ実行中の間は、待機に時間制限はありません。それ以外にターン間で Claude Code を処理中にしているものは、新しいターンが始まらないまま `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` ミリ秒が経過すると待機を終わらせます。値はオプションの `env`、次にプロセスの環境から読み取られます。デフォルトは 10 分で、`0` は無制限を意味します。Claude Code が権限リクエストへの `canUseTool` コールバックの応答を待っている間、その時計は止まります。
+- 結果をそれが応答するプロンプトと対応づけられるよう、クライアントが書き込むすべてのプロンプトが `uuid` 付きで送られます。`query(Iterator)` に渡すメッセージに自分で設定した空でない文字列の `uuid` は保持されます。
+- `receiveMessages()` は変わりません：待機が依存するセッション状態のフレームが、そこで返されることはありません。
+
+制限：
+
+- バックグラウンドのシェルコマンド（`run_in_background` 付きの `Bash`）は待ちません：Claude Code はそれを処理中の要因として数えないためです。
+- Claude Code 2.1.284 以降が必要です。`CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0` または `CLAUDE_CODE_SDK_READS_SESSION_STATE=0` が設定されている場合は効果がなく、`receiveResponse()` は従来どおり最初の結果で止まります。
+- このオプションはセッションの開始時（`connect()` の時点）に読み取られます。
+- `ClaudeSDK.query()` はこのオプションを無視します。この単発の API では、メッセージを最後まで読むことがバックグラウンドのサブエージェントを終わらせる方法です。
+
+ループの内側からの `disconnect()` は、引き続き応答を即座に、エラーなしで終わらせます。これは Python SDK の `wait_for_background_agents` に対応します。
 
 ### メッセージの処理
 

@@ -72,6 +72,12 @@ SDK MCP サーバーのいずれかが設定されている場合、stdin は*�
 の場合、各メッセージはコピーに対して `client_composed: true` を付けて書き込まれ、あなたの Map は
 変更されません。
 
+空のストリームは、フックがツール呼び出しを保留したセッションを再開する方法です：0.2.9 以降、
+ストリームがプロンプトなしで終わっても CLI が実行中の処理を報告している場合（再開時に再実行される
+保留された呼び出しなど）、その実行が終わるまで stdin は開いたままになり、その呼び出しについて
+フックと `canUseTool` に問い合わせが行われます。
+[フック → 保留された呼び出しの再開](./feature-hooks.md#保留された呼び出しの再開)を参照してください。
+
 ### query(..., Transport transport)
 
 ```java
@@ -99,6 +105,16 @@ stdin を開いたままにします：
 - そうでなければ、バックグラウンドタスクが何も進行中でない最初の `result` の時点で；
 - あるいは、CLI が `running` を報告し続けている間は、新しいターンが始まらないまま
   `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`（既定 10 分、`0` = 無制限）が経過した時点で。
+
+プロンプトのストリームが空で、上記のいずれかが設定されている場合、CLI が実行中の処理を報告して
+いない限り stdin はすぐに閉じられます。報告している場合は、結果の有無にかかわらず、任意の `idle` で
+待機が終わります（0.2.9 以降）。
+
+`ClaudeAgentOptions.waitForBackgroundAgents` はここでは効果がありません：変わるのは
+`ClaudeSDKClient.receiveResponse()` だけです。`query(...)` を最後まで読むことが、バックグラウンドの
+サブエージェントを終わらせる方法です。SDK が Claude Code を閉じなければならないとき（stdin を
+閉じてから 5 秒後）にまだ実行中の場合、たとえばクエリが中断されたときなどには、Claude Code は
+停止され、0.2.9 以降は未完了の処理が失われたことを示す `WARNING` がログに出力されます。
 
 [アーキテクチャ → stdin のライフサイクル](./architecture.md#stdin-のライフサイクルと実行の終了)
 と [エージェント → バックグラウンドのサブエージェントとコールバック](./feature-agents.md#バックグラウンドのサブエージェントとコールバック)
@@ -131,8 +147,8 @@ try {
 [`ResultException`](./api-exceptions.md#resultexception) です。
 
 [`ClaudeSDKClient`](./api-claude-sdk-client.md) のストリーミング API には、そもそもこの例外は不要
-でした。メッセージは届いた端から渡され、`receiveResponse()` は `ResultMessage` で止まります ——
-その `isError()` と `subtype()` を直接確認してください。
+でした。メッセージは届いた端から渡され、`receiveResponse()` は `ResultMessage` で止まります（`waitForBackgroundAgents(true)`
+の場合は複数返すこともあります）—— その `isError()` と `subtype()` を直接確認してください。
 [例外](./api-exceptions.md#queryfailedexception)を参照してください。
 
 ## 便利メソッド

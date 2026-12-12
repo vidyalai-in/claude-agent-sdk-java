@@ -47,6 +47,9 @@ complexas de múltiplos turnos.
   - Métodos de controle
   - Gerenciamento de sessão
   - Segurança em relação a threads
+  - `waitForBackgroundAgents` — `receiveResponse()` continua lendo até o Claude ficar ocioso, entregando os turnos que subagentes em segundo plano disparam
+  - `disconnect()` de dentro de um loop de `receiveResponse()` o encerra sem erro
+  - O aviso que `close()` registra no log quando precisa encerrar um CLI ainda em execução
   - Exemplos completos
 
 - **[Opções de configuração](./feature-configuration-options.md)** — guia completo do builder ClaudeAgentOptions
@@ -57,6 +60,8 @@ complexas de múltiplos turnos.
   - Configuração de modelo
   - Variáveis de ambiente, e as que o próprio SDK define
   - `verbatimPrompts` — entregar prompts sem expansão de `@path` nem comandos de barra
+  - Configurações de sandbox: regras de sistema de arquivos, injeção de credenciais (arquivos, variáveis de ambiente, pares AWS, SigV4), ripgrep, terminação TLS, allowlist estrita; `builder()` em `SandboxSettings` e `SandboxNetworkConfig`
+  - A opção `sandbox` mesclada chave por chave no bloco `sandbox` de `settings`
   - Hooks e callbacks
   - Exemplos completos para padrões comuns
 
@@ -68,6 +73,7 @@ complexas de múltiplos turnos.
   - DeferredToolUse em ResultMessage; campo de status HTTP `apiErrorStatus`
   - ConversationResetMessage — a conversa foi substituída no meio da sessão (por exemplo, `/clear`)
   - Origem da mensagem — distinguindo seus próprios turnos dos injetados pela sessão
+  - Vários `ResultMessage`s em um único `receiveResponse()` com `waitForBackgroundAgents`
   - Blocos de conteúdo (Text, Thinking, ToolUse, ToolResult)
   - Casamento de padrões
   - Exemplos e boas práticas
@@ -105,6 +111,7 @@ complexas de múltiplos turnos.
   - Retomada com truncamento (`resumeSessionAt` / `resumeDropsTurn`) — volte com segurança a um ponto anterior
   - Tipos SDKSessionInfo (com tag, createdAt e fileSize anulável) e SessionMessage
   - Paginação com offset e suporte a worktree
+  - Como as sessões de um diretório são encontradas, inclusive caminhos com mais de 200 caracteres (um diretório com sufixo de hash só é usado quando as suas sessões registram esse caminho)
 
 - **[Session Store](./feature-session-store.md)** — espelhe transcrições para S3 / Postgres / Redis / back-ends próprios
   - Protocolo do adaptador `SessionStore` com variantes síncrona e assíncrona (`CompletableFuture`)
@@ -114,7 +121,8 @@ complexas de múltiplos turnos.
   - APIs de mutação: `renameSessionViaStore`, `tagSessionViaStore`, `deleteSessionViaStore`, `forkSessionViaStore`
   - `importSessionToStore` para replay local→store; `MirrorErrorMessage` para falhas de anexação não fatais
   - Suíte pública de testes `SessionStoreConformance` (14 contratos, independente de framework)
-  - Retomada a partir de um store (o subprocesso recebe um `CLAUDE_CONFIG_DIR` temporário); batcher do espelho de transcrições
+  - Retomada a partir de um store (o subprocesso recebe um `CLAUDE_CONFIG_DIR` temporário e mantém o login do armazenamento de credenciais do sistema operacional por meio de `CLAUDE_SECURESTORAGE_CONFIG_DIR`); batcher do espelho de transcrições
+  - `continueConversation` com um store que não tem nada para continuar inicia uma sessão nova (`--continue` nunca é passado com um store)
 
 - **[Skills](./feature-skills.md)** — opção `skills` de nível superior para a sessão principal
   - Três modos: `skillsAll()`, `skills(List)`, `skills(List.of())`
@@ -142,7 +150,7 @@ complexas de múltiplos turnos.
   - `HookOutput.Builder.extraField(...)` para chaves de saída que o builder não modela
   - Todos os 21 tipos de saída específica de hook (por exemplo, o `additionalContext` de um hook Stop mantém o modelo trabalhando)
   - `updatedToolOutput` do PostToolUse (substitui a saída de qualquer ferramenta) e `updatedMCPToolOutput`
-  - `PermissionDecision.DEFER` + `DeferredToolUse` em ResultMessage
+  - `PermissionDecision.DEFER` + `DeferredToolUse` em ResultMessage; uma chamada de ferramenta adiada retomada chega aos seus hooks e ao `canUseTool`
   - `includeHookEvents` + fluxo de HookEventMessage
   - Exemplos para casos de uso comuns
 
@@ -151,10 +159,13 @@ complexas de múltiplos turnos.
   - Callbacks de permissão personalizados (disparam apenas em decisões `"ask"`)
   - Sombreamento e como manter um callback determinístico com `settingSources(List.of())`
   - `ToolPermissionContext` enriquecido (`title`, `displayName`, `description`, `decisionReason`, `blockedPath`)
+  - `askWhenAutoModeCannotCheck` e `ToolPermissionContext.autoModeUnchecked()` — as recusas do modo auto vão para o `canUseTool` quando a verificação de segurança dele não está disponível
+  - Uma negação com mensagem em branco é enviada como `Permission to use <tool> has been denied.`
   - Exemplos baseados em caminho, em tempo e com confirmação do usuário
 
 - **[Eventos de streaming](./feature-streaming-events.md)** — atualizações parciais de mensagem em tempo real
   - Habilitando o streaming
+  - Streaming de raciocínio (thinking adaptativo resumido)
   - Processando eventos de stream
   - Exemplos de integração com UI
 
@@ -163,6 +174,7 @@ complexas de múltiplos turnos.
   - Implementação padrão
   - Exemplo de transporte personalizado
   - Recusa de scripts batch no Windows e a habilitação explícita para instalações npm com `claude.cmd`
+  - Valores de opção passados como um único argumento `--flag=value` (`--settings` e alguns outros continuam como dois)
 
 - **[Sistema de plugins](./feature-plugin-system.md)** — carregando plugins do Claude Code
   - `SdkPluginConfig.local(path)` → `--plugin-dir`

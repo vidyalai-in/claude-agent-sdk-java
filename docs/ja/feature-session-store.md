@@ -418,7 +418,7 @@ ForkSessionResult fork = ClaudeSDK.forkSessionViaStore(
    `settings.json` / `cowork_settings.json`。[何が撒かれるか](#何が撒かれるか)を参照してください。
 4. ストアからサブエージェントのトランスクリプトと `.meta.json` サイドカーをマテリアライズします
    （`listSubkeys` が実装されている場合）。
-5. `CLAUDE_CONFIG_DIR=<temp dir>` を与えて CLI を起動し、通常どおりローカルディスクから再開させます。
+5. `CLAUDE_CONFIG_DIR=<temp dir>` と `--resume=<session id>` を与えて CLI を起動し、通常どおりローカルディスクから再開させます。また、OS の認証情報ストアのログインを維持できるよう `CLAUDE_SECURESTORAGE_CONFIG_DIR` を設定します（[認証情報ストアのログイン](#認証情報ストアのログイン)を参照）。
 6. 切断時に一時ディレクトリを片づけます（Windows のウイルス対策／インデクサによる一時的なロックには
    リトライします）。
 
@@ -433,6 +433,19 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 `loadTimeoutMs` オプション（既定 60 000）は、マテリアライズ中の個々のストア呼び出しに上限を設けます。
 アダプタがこの時間内に決着しなければ、イテレータをぶら下げたままにせず、明確なエラーでクエリが素早く
 失敗します。
+
+### 続行するものがない場合
+
+`continueConversation` では、どのセッションを続行するかをストアが決めます。提示できるものがない場合
+（`listSessions()` がそのプロジェクトのセッションを返さない、または返したセッションがすべてサイドチェーンで
+あるかエントリを読み込めない）、SDK は新しいセッションを開始します（0.2.9 以降）。`sessionStore` が
+設定されている間、CLI に `--continue` が渡されることはありません：ストアが持つセッションは、上記のとおり
+`--resume` として渡されます。0.2.9 より前は、この場合も CLI が `--continue` を受け取り、cwd の最新の
+ローカルトランスクリプトを継続していたため、それが別のストアのもの、あるいはどのストアのものでもない
+可能性がありました。
+
+明示的な `resume` は `continueConversation` より優先され、ストアにエントリがない `resume` はそのまま CLI に
+渡されます。
 
 ### 何が撒かれるか
 
@@ -450,13 +463,17 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 | `cowork_settings.json` | cowork-plugins モードで読まれる代替の設定ファイル名 |
 
 **macOS のキーチェーン。** macOS では、CLI の既定のセットアップは OAuth のログイン情報を `.credentials.json`
-ではなくキーチェーンに保持し、リダイレクトされた `CLAUDE_CONFIG_DIR` はサブプロセスが参照するキーチェーンの
-サービス名を変えてしまいます。そのため、`CLAUDE_CONFIG_DIR`、`ANTHROPIC_API_KEY`、`CLAUDE_CODE_OAUTH_TOKEN`
-のいずれも（`options.env` にもプロセスの環境にも）設定されていない場合、SDK は Python SDK と同様に
+ではなくキーチェーンに保持します。0.2.9 以降、SDK は `CLAUDE_SECURESTORAGE_CONFIG_DIR` によってサブプロセスを
+そのログイン情報に向けます（[認証情報ストアのログイン](#認証情報ストアのログイン)を参照）が、この変数より前の
+CLI はそれを無視します：リダイレクトされた `CLAUDE_CONFIG_DIR` はそれらが参照するキーチェーンのサービス名を
+変えてしまうため、参照は外れ、一時的な `.credentials.json` にフォールバックします。そうした CLI のために、
+`CLAUDE_CONFIG_DIR`、`ANTHROPIC_API_KEY`、`CLAUDE_CODE_OAUTH_TOKEN` のいずれも（`options.env` にもプロセスの
+環境にも）設定されていない場合、SDK は Python SDK と同様に
 `security find-generic-password -a $USER -w -s "Claude Code-credentials"`（5 秒のタイムアウト）でログイン
 情報を読み取り、リフレッシュトークンを伏せたうえで一時的な `.credentials.json` に書き込みます。キーチェーンで
 見つかったものが資格情報ファイルより優先されます。この参照はベストエフォートです：macOS 以外の場合や、
 コマンドが失敗した、タイムアウトした、何も出力しなかった場合は、従来どおり資格情報ファイルが使われます。
+このコピーは新しい CLI でも引き続き行われますが、そこでは単に不要なだけです。
 
 `settings.json` を撒くことは見た目以上に重要です。`apiKeyHelper` は、資格情報ファイル・macOS の
 キーチェーン・環境変数と並ぶ第 4 の認証手段です。v0.1.23 より前はコピーされていなかったため、
@@ -478,6 +495,26 @@ JSON オブジェクトとして解析できない内容は、サブプロセス
 あるはずの場所のディレクトリや FIFO —— は、本来成功するはずのレジュームを中断させるのではなく、記録して
 スキップされます。途中で失敗したコピーは、サブプロセスが切り詰められたファイルを誤って解析しないよう、
 途中までの出力先を削除します。
+
+### 認証情報ストアのログイン
+
+CLI は OAuth のログイン情報を、`.credentials.json` ではなく OS の認証情報ストア（macOS ではキーチェーン）に
+保持できます。そのエントリの名前は設定ディレクトリに依存するため、リダイレクトされた `CLAUDE_CONFIG_DIR` の
+もとでは、サブプロセスは存在しない一時ディレクトリ用のエントリを探してしまいます。そこで 0.2.9 以降、SDK は
+`CLAUDE_SECURESTORAGE_CONFIG_DIR` も設定し、どの設定ディレクトリの認証情報ストアのエントリを使うかを CLI に
+伝えます：
+
+1. `options.env` に設定した `CLAUDE_SECURESTORAGE_CONFIG_DIR` はそのまま保持されます。
+2. そうでなく、`options.env` に `CLAUDE_CONFIG_DIR` があれば、その値が使われます（`null` に対応付けられて
+   いる場合は `""`）。
+3. そうでなく、プロセスの環境にすでに `CLAUDE_SECURESTORAGE_CONFIG_DIR` があれば、SDK は何も設定せず、
+   サブプロセスがそれを継承します。
+4. そうでなければ、プロセスの環境の `CLAUDE_CONFIG_DIR` が使われ、未設定の場合は `""` になります。`""` は
+   既定のエントリ、つまり `CLAUDE_CONFIG_DIR` が未設定のときに CLI が使うエントリを選びます。
+
+`options.env` の値は継承した値より優先されるため、継承した変数によって別のアカウントのログイン情報が
+選ばれることはありません。これを適用するのは `SessionResume.applyMaterializedOptions` で、
+`CLAUDE_CONFIG_DIR` と一緒に設定します。
 
 ### 検証のガード
 
@@ -689,7 +726,8 @@ CLI が stdout に出す `transcript_mirror` フレームをバッファし、`s
 保存済みのセッションを一時的な `CLAUDE_CONFIG_DIR` にマテリアライズし、CLI が再開できるようにします：
 
 - `materializeResumeSession(options)` —— 主な入口。
-- `applyMaterializedOptions(options, materialized)` —— `CLAUDE_CONFIG_DIR` を注入し、`resume` を設定し、
+- `applyMaterializedOptions(options, materialized)` —— `CLAUDE_CONFIG_DIR` を注入し、自分で設定していない限り
+  `CLAUDE_SECURESTORAGE_CONFIG_DIR` を設定し（[認証情報ストアのログイン](#認証情報ストアのログイン)を参照）、`resume` を設定し、
   `continueConversation` を解除した options のコピーを作ります。
 - `buildMirrorBatcher(store, materialized, env, onError)` —— 正しい `projectsDir` でバッチャーを構築
   します（既定は `BATCHED` フラッシュモード）。5 引数のオーバーロード

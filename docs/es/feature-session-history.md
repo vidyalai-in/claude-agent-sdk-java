@@ -199,9 +199,40 @@ List<SDKSessionInfo> recent = ClaudeSDK.listSessions(
 ```
 
 `includeWorktrees = true` ejecuta `git worktree list` e incluye las sesiones de todos los worktrees
-del repositorio. Un directorio de proyecto se asocia a un worktree por su nombre exacto, así que
-`/root/project` no recoge las sesiones de `/root/project-foo`. La coincidencia por prefijo solo se usa
-para rutas tan largas que el CLI trunca el nombre del directorio y le añade un hash.
+del repositorio. El propio directorio y cada worktree se resuelven a un directorio de proyecto del
+mismo modo en que los resuelve la consulta de una sola sesión (consulta
+[Cómo se encuentran las sesiones de un directorio](#cómo-se-encuentran-las-sesiones-de-un-directorio)),
+así que `/root/project` no recoge las sesiones de `/root/project-foo`, y cada sesión que devuelve el
+listado también se puede leer, renombrar, etiquetar y eliminar. Un directorio de proyecto al que se
+llega desde dos rutas se lee una sola vez.
+
+### Cómo se encuentran las sesiones de un directorio
+
+El CLI guarda las sesiones de un directorio en `~/.claude/projects/<sanitized path>/`, donde la ruta
+saneada es la ruta canónica con todos los caracteres distintos de `A-Z`, `a-z` y `0-9` sustituidos
+por `-`. Cuando ese nombre supera los 200 caracteres, el CLI conserva los 200 primeros y añade `-` más
+un hash de la ruta completa.
+
+El SDK calcula el mismo nombre y usa ese directorio cuando existe. Para una ruta de 200 caracteres
+saneados o menos, que falte el directorio significa que la ruta no tiene sesiones. Para una ruta más
+larga, el hash puede diferir del del CLI (las versiones antiguas del CLI usaban otra función hash), así
+que el SDK examina entonces los directorios cuyo nombre empieza por el mismo prefijo de 200 caracteres
+más `-`. Dos rutas largas pueden compartir ese prefijo, así que desde la 0.2.9 un candidato solo se
+usa si al menos una de sus sesiones registró esta ruta:
+
+- el `relocatedCwd` de la última entrada `relocated` de nivel superior en los últimos 64 KB del archivo
+  (el `/cd` del CLI escribe una y mantiene el `cwd` antiguo en las entradas anteriores), o, si no,
+- el primer `cwd` de nivel superior del archivo.
+
+Las rutas se comparan en su forma saneada completa, y sin distinguir mayúsculas de minúsculas en
+Windows. Solo cuentan los campos de nivel superior: los argumentos o el resultado de una herramienta
+anidados en una entrada pueden llevar su propia clave `cwd`. Un candidato sin ninguna ruta registrada no
+coincide, y cuando no coincide ninguno el directorio no tiene sesiones. Los candidatos se prueban por
+orden de nombre. Antes de la 0.2.9 se tomaba el primer directorio con el prefijo, de modo que
+`listSessions`, `getSessionInfo`, `getSessionMessages`, las lecturas de subagentes, `renameSession`,
+`tagSession`, `deleteSession` y `forkSession`, cuando recibían un directorio, podían leer o modificar
+las sesiones de un proyecto vecino. Ahora todos ellos resuelven así el directorio y cada uno de sus
+worktrees.
 
 ### Con paginación por offset
 

@@ -37,7 +37,7 @@ ThinkingConfig は 3 つのバリアントを持つ sealed インターフェー
 
 ### ThinkingConfigAdaptive
 
-どれだけ思考するかをシステムが自動的に決める適応的思考を使います。CLI に `--thinking adaptive` を
+どれだけ思考するかをシステムが自動的に決める適応的思考を使います。CLI に `--thinking=adaptive` を
 渡します。
 
 ```java
@@ -54,7 +54,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 
 **引数**：
 - `display`（省略可能、`null` でも可）—— 下の[思考の表示](#思考の表示)を参照。設定すると
-  `--thinking-display <value>` として転送されます。
+  `--thinking-display=<value>` として転送されます。
 
 **向いている用途**：
 - 複雑な推論タスク
@@ -64,8 +64,8 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 
 ### ThinkingConfigEnabled
 
-特定のトークン予算で思考を有効にします。CLI に `--max-thinking-tokens <budgetTokens>` を渡します。
-`display` が設定されていれば `--thinking-display <value>` も渡します。
+特定のトークン予算で思考を有効にします。CLI に `--max-thinking-tokens=<budgetTokens>` を渡します。
+`display` が設定されていれば `--thinking-display=<value>` も渡します。
 
 ```java
 // Default — no display override
@@ -80,7 +80,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 ```
 
 **引数**：
-- `budgetTokens`（int）—— 思考トークンの上限（0 以上）。0.2.6 以降、Python SDK と同様に `0` も受け付け、`--max-thinking-tokens 0` として送ります
+- `budgetTokens`（int）—— 思考トークンの上限（0 以上）。0.2.6 以降、Python SDK と同様に `0` も受け付け、`--max-thinking-tokens=0` として送ります
 - `display`（省略可能、`null` でも可）—— 下の[思考の表示](#思考の表示)を参照
 
 **送出**：`budgetTokens < 0` の場合は `IllegalArgumentException`
@@ -93,7 +93,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 
 ### ThinkingConfigDisabled
 
-拡張思考を完全に無効にします。CLI に `--thinking disabled` を渡します。
+拡張思考を完全に無効にします。CLI に `--thinking=disabled` を渡します。
 
 ```java
 ThinkingConfig config = new ThinkingConfigDisabled();
@@ -112,7 +112,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 ## 思考の表示
 
 `ThinkingDisplay` は、モデルが思考テキストを返すのか、署名ブロックだけを返すのかを制御します。
-CLI には `--thinking-display <value>` として転送されます。
+CLI には `--thinking-display=<value>` として転送されます。
 
 ```java
 public enum ThinkingDisplay {
@@ -267,12 +267,14 @@ try (var client = ClaudeSDK.createClient(options)) {
 
     client.sendMessage("Help me debug this algorithm");
     for (Message msg : client.receiveResponse()) {
-        switch (msg) {
-            case ThinkingBlock thinking ->
-                System.out.println("Thinking: " + thinking.thinking());
-            case AssistantMessage assistant ->
-                System.out.println("Response: " + assistant.getTextContent());
-            default -> {}
+        if (msg instanceof AssistantMessage assistant) {
+            for (ContentBlock block : assistant.content()) {
+                if (block instanceof ThinkingBlock thinking) {
+                    System.out.println("Thinking: " + thinking.thinking());
+                } else if (block instanceof TextBlock text) {
+                    System.out.println("Response: " + text.text());
+                }
+            }
         }
     }
 
@@ -432,7 +434,7 @@ public record ThinkingConfigAdaptive(@Nullable ThinkingDisplay display) implemen
 }
 ```
 
-CLI フラグ：`--thinking adaptive`（常に）、`--thinking-display <value>`（`display != null` のとき）。
+CLI フラグ：`--thinking=adaptive`（常に）、`--thinking-display=<value>`（`display != null` のとき）。
 
 ### ThinkingConfigEnabled レコード
 
@@ -451,7 +453,7 @@ public record ThinkingConfigEnabled(
 
 **送出**：`budgetTokens < 0` の場合は `IllegalArgumentException`
 
-CLI フラグ：`--max-thinking-tokens <budgetTokens>`（常に）、`--thinking-display <value>`
+CLI フラグ：`--max-thinking-tokens=<budgetTokens>`（常に）、`--thinking-display=<value>`
 （`display != null` のとき）。
 
 ### ThinkingConfigDisabled レコード
@@ -460,8 +462,12 @@ CLI フラグ：`--max-thinking-tokens <budgetTokens>`（常に）、`--thinking
 public record ThinkingConfigDisabled() implements ThinkingConfig
 ```
 
-CLI フラグ：`--thinking disabled`。disabled のバリアントでは `--thinking-display` は決して
+CLI フラグ：`--thinking=disabled`。disabled のバリアントでは `--thinking-display` は決して
 出力されません。
+
+0.2.9 以降、各フラグとその値は 2 つの引数（`--thinking`、`adaptive`）ではなく、1 つの引数
+（`--thinking=adaptive`）として CLI に渡されます。[トランスポート層 →
+`--flag=value` 形式のオプション値](./feature-transport-layer.md#--flagvalue-形式のオプション値029)を参照してください。
 
 ### ThinkingDisplay 列挙型
 

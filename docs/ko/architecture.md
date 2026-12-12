@@ -81,8 +81,9 @@ SDK는 관심사를 뚜렷하게 나눈 계층형 아키텍처를 따릅니다:
 - **주요 메서드**:
   - `connect()` — 연결 맺기
   - `sendMessage()` / `query()` — 메시지 보내기
-  - `receiveMessages()` / `receiveResponse()` — 메시지 받기
+  - `receiveMessages()` / `receiveResponse()` — 메시지 받기. `waitForBackgroundAgents(true)`이면(0.2.9부터) `receiveResponse()`는 CLI가 유휴 상태를 보고할 때까지 `ResultMessage` 이후에도 읽는 `UntilIdleIterator`를 반환합니다([유휴 상태까지 읽기](#유휴-상태까지-읽기-waitforbackgroundagents) 참고)
   - 제어 메서드: `interrupt()`, `setModel()`, `setPermissionMode()` 등
+  - 수신 루프 안에서 호출한 `disconnect()` / `close()`는 그 루프를 오류 없이 끝냅니다
 - **스레드 안전성**: 문서화된 보장 아래 부분적으로 스레드 안전. `connect()`, `disconnect()`, `close()`는 하나의 수명 주기 잠금으로 직렬화됩니다(0.2.6부터). `connect()` 도중에 `close()`가 오면 연결 작업은 모든 것을 해제하고 `IllegalStateException`을 던집니다
 - **자원 관리**: 올바른 정리를 위해 AutoCloseable 구현
 
@@ -107,7 +108,7 @@ SDK는 관심사를 뚜렷하게 나눈 계층형 아키텍처를 따릅니다:
   - MCP: `mcpServers()`
   - 에이전트: `agents()` (stdin의 initialize 요청으로 전송, 크기 제한 없음)
   - 시스템 프롬프트: `systemPrompt()` — 문자열, `SystemPromptPreset`, `SystemPromptCustom` 또는 `SystemPromptFile`
-  - 고급: `sandbox()`, `outputFormat()`, `enableFileCheckpointing()`, `forwardSubagentText()`, `verbatimPrompts()`
+  - 고급: `sandbox()`(0.2.9부터 `settings`의 `sandbox` 블록에 키 단위로 병합), `outputFormat()`, `enableFileCheckpointing()`, `forwardSubagentText()`, `verbatimPrompts()`, `askWhenAutoModeCannotCheck()`, `waitForBackgroundAgents()`
 
 **설계 패턴**: Builder + 불변 객체
 
@@ -120,13 +121,21 @@ SDK는 관심사를 뚜렷하게 나눈 계층형 아키텍처를 따릅니다:
   - 훅 콜백
   - 도구 권한 콜백
   - 메시지 스트리밍
-  - 초기화 핸드셰이크(훅, 에이전트 정의, `excludeDynamicSections`, `systemPromptSnapshot`, skills 허용 목록, `forwardSubagentText` 포함)
+  - 초기화 핸드셰이크(훅, 에이전트 정의, `excludeDynamicSections`, `systemPromptSnapshot`, skills 허용 목록, `forwardSubagentText`, 그리고 0.2.9부터 `true`일 때만 전송되는 `askWhenAutoModeCannotCheck` 포함)
   - **프롬프트 표시**: `verbatimPrompts`가 켜져 있으면 `streamInput()`이 쓰는 모든 사용자 메시지에
     `client_composed: true`가 붙습니다(`stampUserMessage`, 원본을 변경하지 않고 복사함). `ClaudeSDKClient`도
     자신이 쓰는 메시지에 같은 방식으로 표시를 붙입니다
+  - **프롬프트 추적**(0.2.9부터, `readUntilIdle`, 즉 `waitForBackgroundAgents`일 때만): `trackPrompt()`는
+    모든 사용자 메시지에 `uuid`를 부여하고(호출자가 설정한 비어 있지 않은 문자열 uuid는 사본에서 유지),
+    결과가 응답할 때까지 응답되지 않은 상태로 기록합니다. [유휴 상태까지 읽기](#유휴-상태까지-읽기-waitforbackgroundagents) 참고
   - **실행 종료 추적**: CLI의 `session_state_changed` 프레임, 진행 중 작업 장부, 턴 사이 상한 시간을 바탕으로
-    stdin을 닫을 수 있는 시점을 판단하고, SDK가 요청한 `sdk_host_only` 상태 프레임은 걸러 냅니다
+    stdin을 닫을 수 있는 시점을 판단하고, SDK가 요청한 `sdk_host_only` 상태 프레임은 걸러 냅니다. 단,
+    `readUntilIdle`이 `receiveResponse()`를 위해 그 프레임을 남겨 두는 경우는 예외입니다
     ([stdin 수명 주기](#stdin-수명-주기와-실행의-끝) 참고)
+  - **권한 응답**: `canUseTool` 컨텍스트에 `autoModeUnchecked`를 전달하고(요청에 JSON `true`가 있을 때만
+    true이며, `StrictBooleanDeserializer`가 읽음), 0.2.9부터 메시지가 null, 빈 문자열, 공백뿐인
+    `PermissionResultDeny`를 `"Permission to use <tool> has been denied."`로 보냅니다. CLI가 그 메시지를
+    오류 도구 결과에 넣을 수 있는데 API는 빈 결과를 거부하기 때문입니다
   - MCP 서버 수명 주기 관리
   - **실질적인 오류로 교체**: 스트림을 읽으면서 가장 최근 오류 결과의 페이로드를 추적합니다.
     `is_error=true`인 result 뒤에 `ProcessException`이 오면, 일반적인
@@ -220,7 +229,28 @@ SDK는 관심사를 뚜렷하게 나눈 계층형 아키텍처를 따릅니다:
     `CLIConnectionException`입니다
   - 제한된 `close()`: 쓰기 잠금에 5초, stdin EOF 후 CLI 종료에 5초, SIGTERM 후 5초, SIGKILL 후 5초. 인터럽트가 단계를
     줄이지 않습니다: 인터럽트된 호출자도 stdin EOF를 보내고 유예 시간을 모두 기다리며, 반환할 때 플래그가 다시
-    설정됩니다
+    설정됩니다. 0.2.9부터는 유예 시간이 지나도 살아 있는 CLI에 대해 SIGTERM 전에 `WARNING`을 하나
+    기록합니다(`stoppedRunningCliWarning`): pid와 유예 시간을 명시하고, 응답, 서브에이전트, 백그라운드 셸 명령
+    같은 끝내지 못한 작업이 사라졌다고 알리며, `ClaudeSDK.query()`를 끝까지 읽거나
+    `waitForBackgroundAgents(true)`를 쓰도록 안내합니다. SIGKILL 대체 단계는 `FINE` 수준으로 기록됩니다
+  - **인자 형태**(0.2.9부터): 모든 옵션 값은 하나의 `--flag=value` 인자(`flagWithValue`)로 나가므로, 대시로
+    시작하는 값(시스템 프롬프트, 모델 이름, 디렉터리)이 독립된 플래그로 읽히는 일이 없습니다. 고정된
+    `stream-json` 값만 따로 유지됩니다. 예외는 의도적으로 두 개의 인자를 씁니다: `--settings`(Claude Code
+    2.0.69 이하는 `--settings=<value>`를 무시하며, `-`로 시작하는 값은 경로일 수밖에 없으므로 `./` 접두사가
+    붙음), 서버 맵으로 만든 `--mcp-config` JSON, 그리고 `-`로 시작하지 않는 `String`/`Path` `mcpServers`나
+    `extraArgs` 값(`flagAndValue`. `extraArgs`는 값 없이 선언된 플래그를 가리킬 수 있는데, CLI는 그런
+    플래그에 대한 `--flag=value`를 거부함). 값이 필요한 플래그에 null 값(`SystemPromptCustom.prompt`,
+    `SystemPromptFile.path`, 플러그인 경로)이 오면 그 플래그를 명시한 `CLIConnectionException`을 던집니다
+  - **샌드박스 병합**(0.2.9부터): `sandbox`가 설정되면 옵션은 `settings`의 `sandbox` 블록을 대체하지 않고
+    그 위에 키 단위로 병합됩니다(`mergeSandboxSettings`). 중첩 객체는 병합되지만 `ripgrep`과
+    `network.tlsTerminate`는 통째로 대체됩니다. `filesystem.denyRead`, `filesystem.denyWrite`,
+    `network.deniedDomains`, `credentials.files`, `credentials.envVars`는 합쳐지며(settings 항목이 먼저,
+    중복 문자열은 제거), 옵션이 설정한 다른 모든 키는 옵션이 우선합니다. `filesystem.disabled: true`와
+    `settings`의 프록시 포트는 옵션을 무효화하게 될 경우 제거됩니다. `extraArgs`의 `"settings"`는 null인
+    `settings`를 대신하며, 그 경우 두 번째 `--settings` 플래그로 전송되는 일은 없습니다
+  - `--continue`는 `sessionStore`가 없을 때만 전송됩니다(0.2.9부터). 저장소가 있으면 저장소에 있는 세션은
+    이미 [SessionResume](#sessionresume-내부)이 `--resume`으로 바꿔 두었고, 이어갈 것이 없는 저장소는
+    저장소가 본 적 없는 로컬 트랜스크립트를 CLI가 이어가는 대신 새 세션을 시작합니다
   - 프로세스 자동 정리
   - **JVM 종료 훅**: 정적 `ConcurrentHashMap.newKeySet()`이 생성된 모든 `Process`를 추적하고, 클래스
     초기화 시 등록된 `Runtime.addShutdownHook`이 살아 있는 각 자식에 `destroy()`를 호출합니다. 덕분에
@@ -338,14 +368,23 @@ SDK는 관심사를 뚜렷하게 나눈 계층형 아키텍처를 따릅니다:
   수 있게 합니다.
 - **흐름**:
   1. `store.loadAsync()`로 항목을 불러옵니다(`continueConversation`이면 곁가지가 아닌 가장 최근 수정
-     세션을 고릅니다).
+     세션을 고릅니다). 저장소에 재개하거나 이어갈 것이 없으면 아무것도 구체화하지 않으며, 0.2.9부터는
+     이때 전송 계층이 `--continue`를 빼므로 `continueConversation`은 새 세션을 시작합니다.
   2. `~/.claude/`처럼 배치된 임시 디렉터리에 JSONL을 씁니다.
   3. `.credentials.json`(임시 디렉터리에서 토큰이 소모되지 않도록 `refreshToken` 제거)과
      `.claude.json`을 복사합니다. macOS에서 `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`이
      모두 설정되어 있지 않으면, Python SDK와 마찬가지로 로그인 정보를 대신 키체인에서 읽습니다
-     (`security find-generic-password`).
+     (`security find-generic-password`). `CLAUDE_SECURESTORAGE_CONFIG_DIR`보다 앞선 CLI는 이 복사본을
+     대신 사용합니다.
   4. 저장소가 `listSubkeys`를 구현하면 서브에이전트 트랜스크립트와 `.meta.json` 사이드카를 구체화합니다.
-  5. `CLAUDE_CONFIG_DIR=<temp dir>`로 CLI를 띄웁니다.
+  5. `CLAUDE_CONFIG_DIR=<temp dir>`로 CLI를 띄웁니다(`applyMaterializedOptions`. `resume`도 설정하고
+     `continueConversation`은 해제합니다). 0.2.9부터는 `CLAUDE_SECURESTORAGE_CONFIG_DIR`도 설정하므로, CLI는
+     임시 디렉터리가 아니라 호출자의 구성 디렉터리를 기준으로 OS 자격 증명 저장소에서 로그인을 찾습니다.
+     우선순위: `options.env`에 `CLAUDE_SECURESTORAGE_CONFIG_DIR`가 있으면 그대로 둡니다. 그렇지 않으면
+     `options.env`의 `CLAUDE_CONFIG_DIR`를 사용합니다(값이 null이면 `""`). 그렇지 않으면 상속된
+     `CLAUDE_SECURESTORAGE_CONFIG_DIR`가 그대로 전달되게 둡니다. 그렇지 않으면 상속된 `CLAUDE_CONFIG_DIR`를
+     사용하며, 그것도 없으면 `""`(기본 항목)를 사용합니다. `options.env`의 변수가 상속된 변수보다 우선하므로,
+     상속된 값이 다른 계정의 로그인을 선택하는 일은 없습니다.
   6. 연결이 끊길 때 정리하며, Windows 백신/색인기의 일시적 잠금에는 재시도합니다.
 
 **설계 패턴**: 구체화 뷰 + 재시도 정리
@@ -534,12 +573,15 @@ User Code
     │               │
     │               ├─► Blocks until message available
     │               ├─► Returns messages until ResultMessage
+    │               │     (waitForBackgroundAgents: until the CLI reports idle)
     │               └─► Auto-closes iterator
     │
     └─► client.close()
             │
-            ├─► Close QueryHandler
+            ├─► Close QueryHandler (a receive loop still running ends, no error)
             ├─► Close Transport
+            │       ├─► stdin EOF, wait up to 5 s for the CLI to exit
+            │       └─► still running: log one WARNING, SIGTERM, then SIGKILL
             └─► Cleanup resources
 ```
 
@@ -622,6 +664,18 @@ stdin에 쓰이는 도중인 응답을 중간에 끊는 일은 결코 없습니�
 닫습니다. 너무 일찍 닫는 것은 무해하지 않고, 닫기를 그냥 `close()`까지 미룰 수도 없습니다:
 stream-json 모드의 CLI는 stdin EOF에서**만** 종료하므로, 그러면 일회성 `query()`가 영원히 멈춥니다.
 
+**프롬프트를 하나도 쓰지 않는 스트림**(0.2.9부터). 훅이 지연시킨 도구 호출이 있는 세션을 재개할 때는
+프롬프트를 보내지 않습니다. CLI가 지연된 호출을 스스로 다시 실행하며, 그 재실행에는 앱의 훅, `canUseTool`,
+SDK MCP 서버가 필요합니다. 그래서 `streamInput()`이 아무것도 쓰지 않고 끝나면, CLI가 진행 중인 실행을
+보고할 때만(`cliHasRunUnderWay()`) 기다립니다. 즉 최신 `session_state_changed` 상태가 `running`이나
+`requires_action`이거나, 그런 프레임을 하나도 읽기 전이라면 `initialize` 응답에
+`resumes_deferred_tool: true`가 있거나 `session_state`가 그 상태 중 하나인 경우입니다. 그러면
+`waitsWithoutPrompt`를 설정해 **어떤** `idle`이든 실행을 끝낼 수 있게 합니다. 우리 프롬프트에 대한 결과는
+오지 않을 것이기 때문입니다. 보고된 실행이 없으면 이전처럼 stdin을 즉시 닫습니다. Python은
+`--await-initialize`도 자동으로 추가하지만 번들된 CLI에 대해서만 그렇게 합니다. Java SDK는 CLI를 함께
+배포하지 않으므로 이를 추가하지 않으며, Claude Code 2.1.261 이상을 쓰는 호출자는 `extraArgs`에 null 값의
+`"await-initialize"`로 직접 전달합니다.
+
 미묘한 점은 **`result` 프레임이 끝내는 것은 한 턴이지 실행 전체가 아니라는 것**입니다. 백그라운드
 서브에이전트는 그 뒤로도 계속 돌고, 끝나면 그 완료가 부모를 깨워 후속 턴을 돌게 합니다. 그 턴의 훅, 권한,
 SDK MCP 요청에도 stdin이 필요합니다. 너무 일찍 닫으면 그 요청들이 `"Stream closed"`로 실패했고, 더
@@ -635,6 +689,8 @@ SDK MCP 요청에도 stdin이 필요합니다. 너무 일찍 닫으면 그 요�
 보냅니다: 백그라운드 에이전트가 살아 있거나 그 완료에 대해 아직 턴이 남아 있는 동안에는 `running`,
 호스트를 기다리는 동안에는 `requires_action`을 유지하고, 더 이상 남은 턴이 없으면 `idle`을 보고합니다.
 읽기 쪽은 최신 상태를 추적하고, **`sdk_host_only`가 표시된 프레임은 소비자에게 닿기 전에 걸러 냅니다**.
+단, `readUntilIdle`(`waitForBackgroundAgents`)이면 그 프레임은 `receiveResponse()`를 위해 큐에 남고
+`receiveMessages()`만 그것을 건너뜁니다.
 표시가 없는 프레임 — 호출자가 `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS`로 옵트인해서 보내지는 것 — 도
 같은 방식으로 실행 종료를 이끌며, 그대로 전달됩니다.
 
@@ -659,7 +715,8 @@ result frame
 
 session_state_changed
     ├─ "idle" after a result  ─►  end the run, unless the ledger is non-empty
-    ├─ "idle" before a result ─►  nothing (the prompt's run has not produced a result yet)
+    ├─ "idle" before a result ─►  nothing (the prompt's run has not produced a result yet),
+    │                             unless streamInput wrote no prompt (waitsWithoutPrompt): end the run
     ├─ "requires_action"      ─►  reopen the run if it had ended; stop the ceiling
     └─ "running" (or other)   ─►  reopen the run if it had ended; restart the ceiling if past a result
 ```
@@ -715,6 +772,56 @@ CLI가 보게 될 방식 그대로 — 먼저 `options.env`, 다음으로 프로
 대한 result가, 뒤의 프롬프트가 이미 CLI 쪽에 대기 중이더라도 실행을 끝냅니다. 그래서 그 뒤 턴의 제어
 요청이 닫힌 stdin을 만날 수 있습니다. 단일 메시지 프롬프트와 문자열 프롬프트 — 흔한 일회성 형태 — 는
 완전히 처리됩니다.
+
+### 유휴 상태까지 읽기 (`waitForBackgroundAgents`)
+
+위의 실행 종료 장치는 *stdin*이 닫히는 시점을 결정합니다. `ClaudeSDKClient`는 프롬프트 사이에 stdin을 닫지
+않으므로, 클라이언트에게 질문은 다릅니다: `receiveResponse()`가 어디서 멈춰야 하는가입니다. 기본적으로는 첫
+번째 `ResultMessage`에서 멈추므로, 백그라운드 서브에이전트의 후속 턴은 다음 읽기로 넘어가거나
+`disconnect()`로 사라집니다. 0.2.9부터 `waitForBackgroundAgents(true)`는 그 멈춤 지점을 CLI가 `idle`을
+보고하는 지점으로 옮깁니다.
+
+`ClaudeSDKClient.connect()`는 이 옵션을 `readUntilIdle`로 `QueryHandler`에 전달하며, `ClaudeSDK.query()`는
+항상 `false`를 전달합니다. 이 옵션이 켜져 있으면:
+
+- **프레임.** 읽기 쪽은 `sdk_host_only` `session_state_changed` 프레임을 큐에 남겨 둡니다.
+  `receiveMessages()`의 이터레이터는 그것을 건너뛰므로(`isHostOnlyFrame`) 앱에 닿지 않으며,
+  `receiveResponse()`는 그것을 반환하지 않고 소비합니다.
+- **소비자 쪽 상태.** `receiveFrame(deadline, stop)`은 큐에서 다음 원시 프레임을 꺼냅니다. 블로킹 take 대신
+  `messageArrived` 조건에서 기다리므로, 마감 시간이나 중지 확인 때문에 반환할 수 없는 프레임을 꺼내는 일이
+  없습니다. 각 프레임을 넘길 때 `consumedSessionState`를 갱신하는데, 이는 앞서 나가는 읽기 쪽 위치가 아니라
+  *소비자*가 마지막으로 꺼낸 프레임 기준의 상태입니다. 핸들러가 닫히면 `null`을 반환하며, 이것이 루프 안의
+  `disconnect()`가 오류 없이 응답을 끝내는 방식입니다.
+- **프롬프트 집계.** `trackPrompt()`는 각 사용자 메시지에 `uuid`를 부여하고 `pendingPrompts`에 추가합니다.
+  결과는 `user_message_uuids`(또는 `user_message_uuid`)에 명시된 프롬프트를 제거합니다. 결과가 프롬프트를
+  명시하지 않는 CLI에서는, 앱 자신의 프롬프트로 시작된 결과(`origin`이 없거나 origin 종류가 `human`)마다
+  가장 오래된 프롬프트에 응답한 것으로 보고, 마지막 응답 이후 쓴 프롬프트가 없는 상태에서 `idle`이 오면
+  모두 지웁니다. 프롬프트가 `completed`, `cancelled`, `discarded`되었다고 보고하는 `command_lifecycle`
+  프레임은 다음 결과나 `idle`에서 그 프롬프트를 제거하도록 표시하므로, CLI가 버린 프롬프트(예:
+  `UserPromptSubmit` 훅에 막힌 경우) 때문에 이후의 모든 응답이 첫 결과에서 끝나는 일은 없습니다.
+
+`ClaudeSDKClient.UntilIdleIterator`가 대기를 이끕니다. 다음 경우에 끝납니다:
+
+- CLI가 세션 상태를 전혀 보고하지 않으면, 첫 번째 결과에서;
+- 다른 프롬프트가 응답되지 않았거나 대기 중(`queued_turn_count > 0`)인 상태에서 이번 호출의 프롬프트 중
+  하나에 응답하는 결과에서. 그 다른 프롬프트는 다음 호출의 몫입니다;
+- CLI가 유휴 상태가 된 뒤 턴 사이에 읽은 결과나 `idle`에서. 다른 프레임은 상태가 `idle`로 읽히는 동안에도
+  대기를 끝내지 않습니다;
+- `idle` 이후 5초(`idleResultGrace`)가 지나도 이번 호출의 프롬프트가 턴을 시작하지 않았거나, 턴 안에서
+  `idle`이 왔는데 결과가 뒤따르지 않으면(일부 CLI 버전은 결과 직전에 `idle`을 보냄);
+- `interrupt()` 이후, 남은 프롬프트가 없는 상태의 `idle`에서. 결과를 하나도 읽지 않았더라도 그렇습니다;
+- 이번 호출이 자신의 응답을 읽은 뒤 이후의 프롬프트가 전송되면;
+- 스트림이 끝나거나 클라이언트의 연결이 끊기면;
+- 턴 사이에 `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`(`QueryHandler.runEndCeiling`, 실행 종료 상한과 같은 값과
+  기본값)가 지나면. 시계는 결과마다, `running`마다, 그리고 추적 중인 마지막 백그라운드 에이전트가 끝날 때
+  다시 시작합니다. 턴 중에는(`system`/`init` 프레임, 또는 메인 스레드의 `assistant`나 `stream_event`
+  프레임이 턴을 엶), 상태가 `requires_action`인 동안, 그리고 작업 장부의 백그라운드 에이전트나 워크플로가
+  실행 중인 동안에는 꺼져 있습니다.
+
+각 단계는 Python 제너레이터처럼 다음 메시지를 요청할 때 실행됩니다. 그래서 루프 본문이 메시지로 하는 일(다른
+프롬프트 전송, `interrupt()` 호출)이 이터레이터가 그 메시지로 응답을 끝낼지 판단하기 전에 반영되며, 본문에서
+보낸 시간은 마감 시간에 계산되지 않습니다. 백그라운드 셸은 장부에 없고 Claude Code도 그것 때문에 작업 중이라고
+보고하지 않으므로 기다리지 않습니다.
 
 ## 동시성 모델
 
@@ -785,8 +892,21 @@ ClaudeAgentOptions
     ├── SystemPromptPreset (record)
     ├── SdkBeta (enum)
     ├── SettingSource (enum)
-    ├── SandboxSettings (record)
-    │       └── ignoreViolations: SandboxIgnoreViolations (command pattern → substrings)
+    ├── SandboxSettings (record, builder())
+    │       ├── network: SandboxNetworkConfig (record, builder())
+    │       │       └── tlsTerminate: SandboxTlsTerminateConfig (record)      - since 0.2.9
+    │       ├── ignoreViolations: SandboxIgnoreViolations (command pattern → substrings)
+    │       ├── filesystem: SandboxFilesystemConfig (record)                  - since 0.2.9
+    │       ├── credentials: SandboxCredentialsConfig (record)                - since 0.2.9
+    │       │       ├── files: List<SandboxCredentialFileEntry> (record)
+    │       │       ├── envVars: List<SandboxCredentialEnvVarEntry> (record)
+    │       │       │       (both: mode SandboxCredentialMode {DENY, MASK},
+    │       │       │        onExtractNoMatch SandboxExtractNoMatch {WARN, DENY, ERROR},
+    │       │       │        decode SandboxCredentialDecode {JWT})
+    │       │       ├── awsPairs: List<SandboxAwsPair> (record)
+    │       │       └── sigv4: SandboxSigv4Config (record)
+    │       │               (streaming / presigned / sigv4a: SandboxSigv4Handling {DENY, PASSTHROUGH})
+    │       └── ripgrep: SandboxRipgrepConfig (record)                        - since 0.2.9
     ├── ThinkingConfig (sealed interface)
     │       ├── ThinkingConfigAdaptive (record)
     │       ├── ThinkingConfigEnabled (record)
@@ -807,7 +927,11 @@ ClaudeAgentOptions
 PermissionResult (sealed interface)
     ├── PermissionResultAllow (record)
     └── PermissionResultDeny (record)
-            └── reason: String
+            ├── message: String   (blank → "Permission to use <tool> has been denied." on the wire, since 0.2.9)
+            └── interrupt: boolean
+
+ToolPermissionContext (record)       - canUseTool's third argument
+    └── autoModeUnchecked: boolean   (since 0.2.9; see askWhenAutoModeCannotCheck)
 ```
 
 ### 훅 타입

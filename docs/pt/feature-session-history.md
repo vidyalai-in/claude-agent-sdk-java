@@ -190,9 +190,40 @@ List<SDKSessionInfo> recent = ClaudeSDK.listSessions(
 ```
 
 `includeWorktrees = true` executa `git worktree list` e inclui as sessões de todos os worktrees do
-repositório. Um diretório de projeto é associado a um worktree pelo nome exato, então `/root/project`
-não pega as sessões de `/root/project-foo`. A correspondência por prefixo só é usada em caminhos
-longos o bastante para que o CLI trunque o nome do diretório e acrescente um hash.
+repositório. O próprio diretório e cada worktree são resolvidos para um diretório de projeto da
+mesma forma que uma busca de sessão única os resolve (veja
+[Como as sessões de um diretório são encontradas](#como-as-sessões-de-um-diretório-são-encontradas)),
+então `/root/project` não pega as sessões de `/root/project-foo`, e toda sessão que a listagem
+retorna também pode ser lida, renomeada, marcada com tag e excluída. Um diretório de projeto
+alcançado por dois caminhos é lido uma única vez.
+
+### Como as sessões de um diretório são encontradas
+
+O CLI armazena as sessões de um diretório em `~/.claude/projects/<sanitized path>/`, em que o
+caminho sanitizado é o caminho canônico com todo caractere diferente de `A-Z`, `a-z` e `0-9`
+substituído por `-`. Quando esse nome tem mais de 200 caracteres, o CLI mantém os primeiros 200 e
+acrescenta `-` mais um hash do caminho completo.
+
+O SDK calcula o mesmo nome e usa esse diretório quando ele existe. Para um caminho de até 200
+caracteres sanitizados, um diretório ausente significa que o caminho não tem sessões. Para um
+caminho mais longo, o hash pode diferir do do CLI (builds mais antigas do CLI usavam outra função de
+hash), então o SDK passa a olhar os diretórios cujos nomes começam com o mesmo prefixo de 200
+caracteres mais `-`. Dois caminhos longos podem compartilhar esse prefixo, então, desde a 0.2.9, um
+candidato só é usado se pelo menos uma de suas sessões registrou este caminho:
+
+- o `relocatedCwd` da última entrada `relocated` de nível superior nos últimos 64 KB do arquivo (o
+  `/cd` do CLI escreve uma e mantém o `cwd` antigo nas entradas anteriores), ou então
+- o primeiro `cwd` de nível superior do arquivo.
+
+Os caminhos são comparados na sua forma sanitizada completa, e sem distinção entre maiúsculas e
+minúsculas no Windows. Só contam os campos de nível superior: o input ou o resultado de uma
+ferramenta, aninhado numa entrada, pode ter uma chave `cwd` própria. Um candidato sem caminho
+registrado não corresponde e, quando nenhum corresponde, o diretório não tem sessões. Os candidatos
+são testados em ordem de nome. Antes da 0.2.9, era usado o primeiro diretório com o prefixo, de modo
+que `listSessions`, `getSessionInfo`, `getSessionMessages`, as leituras de subagentes,
+`renameSession`, `tagSession`, `deleteSession` e `forkSession`, quando recebiam um diretório, podiam
+ler ou alterar as sessões de um projeto vizinho. Todos eles agora resolvem o diretório, e cada um de
+seus worktrees, dessa forma.
 
 ### Com paginação por offset
 

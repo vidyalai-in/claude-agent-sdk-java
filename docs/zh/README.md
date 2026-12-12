@@ -290,6 +290,25 @@ try {
 }
 ```
 
+### 等待后台子 agent
+
+默认情况下，`receiveResponse()` 会在第一个 `ResultMessage` 处停止，即使 Claude 在后台启动的子 agent 仍在运行。开启 `waitForBackgroundAgents` 后，它会继续读取 Claude 在这些工作完成时运行的轮次，直到 Claude 报告自己处于空闲状态：
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+    .waitForBackgroundAgents(true)
+    .build();
+
+try (var client = ClaudeSDK.createClient(options)) {
+    client.connect("Research these three topics in parallel background agents");
+    for (Message msg : client.receiveResponse()) {   // may yield several ResultMessages
+        System.out.println(msg);
+    }
+}
+```
+
+只要 SDK 看到其启动的某个后台子 agent 仍在运行，这一等待就没有时间限制；否则，当两个轮次之间经过 `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`（默认 10 分钟，`0` 表示不限制）后等待结束。后台 shell 命令不会被等待。该功能需要 Claude Code 2.1.284 或更高版本，`ClaudeSDK.query()` 会忽略它。在 CLI 仍忙碌时调用 `disconnect()`，会在 5 秒后将其停止并记录一条警告。
+
 ### 中断执行
 
 ```java
@@ -677,6 +696,8 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
     .build();
 ```
 
+当 auto 模式的安全检查不可用时（例如位于会丢弃该检查的网关之后），CLI 会拒绝需要该检查的调用。启用 `askWhenAutoModeCannotCheck(true)` 后，这些调用会改为交给 `canUseTool`，并设置 `context.autoModeUnchecked()`。仅当有人实际回答该回调时才开启此选项。消息为空白的 `PermissionResultDeny` 会以 `Permission to use <tool> has been denied.` 发送，因为 API 会拒绝空的错误工具结果。
+
 ### 修改工具输入
 
 ```java
@@ -889,6 +910,18 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
     .sandbox(sandbox)
     .build();
 ```
+
+`SandboxSettings.builder()` 还可以设置沙箱内命令可以读写的内容（`filesystem`）、它们看不到的凭据文件和环境变量（`credentials`）、`failIfUnavailable`，以及自定义的 `ripgrep` 命令：
+
+```java
+SandboxSettings sandbox = SandboxSettings.builder()
+    .enabled(true)
+    .filesystem(new SandboxFilesystemConfig(
+        null, null, List.of("~/.ssh"), null, null, null))  // denyRead
+    .build();
+```
+
+当 `settings` 中也有 `sandbox` 块时，`sandbox` 选项会按键合并进去，而不是替换它。`filesystem.denyRead`、`filesystem.denyWrite`、`network.deniedDomains`、`credentials.files` 和 `credentials.envVars` 会被合并；其他键以该选项中设置的值为准。完整规则参见 `ClaudeAgentOptions.Builder.sandbox`。
 
 ## 消息类型
 

@@ -44,6 +44,9 @@ Claude Agent SDK for Java 是一个将 Claude AI 能力集成到 Java 应用中�
   - 控制方法
   - 会话管理
   - 线程安全
+  - `waitForBackgroundAgents` —— `receiveResponse()` 会一直读取到 Claude 空闲，并产出后台子 agent 触发的轮次
+  - 在 `receiveResponse()` 循环内调用 `disconnect()` 会结束该循环且不报错
+  - `close()` 不得不停止仍在运行的 CLI 时记录的警告
   - 完整示例
 
 - **[配置选项](./feature-configuration-options.md)** —— ClaudeAgentOptions builder 完全指南
@@ -54,6 +57,8 @@ Claude Agent SDK for Java 是一个将 Claude AI 能力集成到 Java 应用中�
   - 模型配置
   - 环境变量，以及 SDK 自行设置的环境变量
   - `verbatimPrompts` —— 原样投递提示词，不做 `@path` 展开，也不解析斜杠命令
+  - 沙箱设置：文件系统规则、凭据注入（文件、环境变量、AWS 密钥对、SigV4）、ripgrep、TLS 终止、严格允许列表；`SandboxSettings` 与 `SandboxNetworkConfig` 上的 `builder()`
+  - `sandbox` 选项按键合并进 `settings` 的 `sandbox` 块
   - 钩子与回调
   - 常见模式的完整示例
 
@@ -65,6 +70,7 @@ Claude Agent SDK for Java 是一个将 Claude AI 能力集成到 Java 应用中�
   - ResultMessage 上的 DeferredToolUse；`apiErrorStatus` HTTP 状态字段
   - ConversationResetMessage —— 会话在进行中被替换（例如 `/clear`）
   - 消息来源 —— 区分自己的轮次与会话注入的轮次
+  - 启用 `waitForBackgroundAgents` 时，一次 `receiveResponse()` 中可能出现多个 `ResultMessage`
   - 内容块（Text、Thinking、ToolUse、ToolResult）
   - 模式匹配
   - 示例与最佳实践
@@ -102,6 +108,7 @@ Claude Agent SDK for Java 是一个将 Claude AI 能力集成到 Java 应用中�
   - 截断式恢复（`resumeSessionAt` / `resumeDropsTurn`）—— 安全地回退到更早的时点
   - SDKSessionInfo（含 tag、createdAt、可为 null 的 fileSize）与 SessionMessage 类型
   - 基于 offset 的分页与 worktree 支持
+  - 如何查找某个目录的会话，包括超过 200 个字符的路径（只有当带哈希后缀的目录中的会话记录了该路径时才会使用它）
 
 - **[Session Store](./feature-session-store.md)** —— 将会话记录镜像到 S3 / Postgres / Redis / 自定义后端
   - `SessionStore` 适配器协议，含同步与异步（`CompletableFuture`）两种变体
@@ -111,7 +118,8 @@ Claude Agent SDK for Java 是一个将 Claude AI 能力集成到 Java 应用中�
   - 变更 API：`renameSessionViaStore`、`tagSessionViaStore`、`deleteSessionViaStore`、`forkSessionViaStore`
   - 用于本地→存储回放的 `importSessionToStore`；用于非致命追加失败的 `MirrorErrorMessage`
   - 公开的 `SessionStoreConformance` 测试套件（14 项契约，与测试框架无关）
-  - 从存储恢复（子进程获得临时的 `CLAUDE_CONFIG_DIR`）；会话记录镜像批处理器
+  - 从存储恢复（子进程获得临时的 `CLAUDE_CONFIG_DIR`，并通过 `CLAUDE_SECURESTORAGE_CONFIG_DIR` 保留操作系统凭据存储中的登录）；会话记录镜像批处理器
+  - 当存储中没有可继续的内容时，`continueConversation` 会开启一个新会话（使用存储时从不传递 `--continue`）
 
 - **[Skills](./feature-skills.md)** —— 面向主会话的顶层 `skills` 选项
   - 三种模式：`skillsAll()`、`skills(List)`、`skills(List.of())`
@@ -139,7 +147,7 @@ Claude Agent SDK for Java 是一个将 Claude AI 能力集成到 Java 应用中�
   - `HookOutput.Builder.extraField(...)` 用于设置 builder 未建模的输出键
   - 全部 21 种钩子专属输出类型（例如 Stop 钩子的 `additionalContext` 会让模型继续工作）
   - PostToolUse 的 `updatedToolOutput`（替换任意工具的输出）与 `updatedMCPToolOutput`
-  - `PermissionDecision.DEFER` 与 ResultMessage 上的 `DeferredToolUse`
+  - `PermissionDecision.DEFER` 与 ResultMessage 上的 `DeferredToolUse`；恢复后的延迟工具调用会经过你的钩子和 `canUseTool`
   - `includeHookEvents` 与 HookEventMessage 消息流
   - 常见用例示例
 
@@ -148,10 +156,13 @@ Claude Agent SDK for Java 是一个将 Claude AI 能力集成到 Java 应用中�
   - 自定义权限回调（仅在 `"ask"` 决策时触发）
   - 遮蔽（shadowing），以及用 `settingSources(List.of())` 保持回调的确定性
   - 增强的 `ToolPermissionContext`（`title`、`displayName`、`description`、`decisionReason`、`blockedPath`）
+  - `askWhenAutoModeCannotCheck` 与 `ToolPermissionContext.autoModeUnchecked()` —— 当 auto 模式的安全检查不可用时，其拒绝的调用会转交给 `canUseTool`
+  - 消息为空白的拒绝会以 `Permission to use <tool> has been denied.` 发送
   - 基于路径、基于时间以及用户确认的示例
 
 - **[流式事件](./feature-streaming-events.md)** —— 实时的部分消息更新
   - 启用流式传输
+  - 流式思考（摘要形式的自适应思考）
   - 处理流事件
   - UI 集成示例
 
@@ -160,6 +171,7 @@ Claude Agent SDK for Java 是一个将 Claude AI 能力集成到 Java 应用中�
   - 默认实现
   - 自定义传输示例
   - Windows 批处理脚本的拒绝策略，以及针对 npm `claude.cmd` 部署的显式选择开关
+  - 选项值作为单个 `--flag=value` 参数传递（`--settings` 和其他少数几个仍为两个参数）
 
 - **[插件系统](./feature-plugin-system.md)** —— 加载 Claude Code 插件
   - `SdkPluginConfig.local(path)` → `--plugin-dir`

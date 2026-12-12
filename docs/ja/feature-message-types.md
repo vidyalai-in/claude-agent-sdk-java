@@ -619,6 +619,30 @@ try (var client = ClaudeSDK.createClient()) {
 
 CLI が終了理由を報告しなかった場合は `null` になります — 古い CLI バージョンや、ローカルのスラッシュコマンドのようにクエリループを経ない結果などです。
 
+#### 1 回の応答に複数の結果
+
+各ターンはそれぞれ自分の `ResultMessage` で終わり、デフォルトでは `receiveResponse()` は最初のものの後で止まります。`ClaudeAgentOptions.waitForBackgroundAgents(true)`（0.2.9 以降）を指定すると、`receiveResponse()` は Claude Code が処理中であると報告している間（たとえばバックグラウンドのサブエージェントの実行中）は読み続け、その処理が終わったときに Claude が実行するターンを、それぞれの `ResultMessage` とともに、Claude Code がアイドルになるまで返します。`receiveResponse()` ループで `result()` を読んだり `totalCostUsd()` を合計したりするコードは、その場合に複数の結果を想定する必要があり、バックグラウンドの後続ターンと自分のプロンプトが開始したターンを見分けるには `origin()`（[メッセージの出所](#メッセージの出所)を参照）を使えます：
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+        .waitForBackgroundAgents(true)
+        .build();
+
+try (ClaudeSDKClient client = new ClaudeSDKClient(options)) {
+    client.connect("Start a background agent to review the module, then summarize");
+    for (Message msg : client.receiveResponse()) {
+        if (msg instanceof ResultMessage result) {
+            MessageOrigin origin = result.origin();
+            boolean followUp = origin != null
+                    && origin.kind() == MessageOriginKind.TASK_NOTIFICATION;
+            System.out.println((followUp ? "Follow-up: " : "Result: ") + result.result());
+        }
+    }
+}
+```
+
+応答が `ResultMessage` 以外のメッセージで終わることもあり、`disconnect()` はエラーなしで応答を早期に終わらせます。待機が終わるタイミングについては[対話的な会話](./feature-interactive-conversations.md)を参照してください。
+
 ### DeferredToolUse
 
 ```java
@@ -879,11 +903,13 @@ while (messages.hasNext()) {
 ```
 
 `receiveMessages()` で読んでください：`receiveResponse()` は最初の結果で止まり、それが差し込まれた
-ターンの結果である可能性があります。CLI はすでに見た uuid のメッセージを読み飛ばすことがあるため、
+ターンの結果である可能性があります（`waitForBackgroundAgents(true)` の場合は後続の結果まで読み続けます。
+[1 回の応答に複数の結果](#1-回の応答に複数の結果)を参照）。CLI はすでに見た uuid のメッセージを読み飛ばすことがあるため、
 メッセージごとに新しい uuid を使ってください。エラー結果にも uuid が付くので、プロンプトが応答された
 とみなす前に `isError()` と `terminalReason()` を確認してください。`userMessageUuids()` は中断された
-ターンでは空のリストになり、古い CLI では null です。プレーンな文字列として送ったプロンプトには uuid が
-ありません。その場合、`origin` が null または `HUMAN` であることはベストエフォートの目安にすぎません。
+ターンでは空のリストになり、古い CLI では null です。プレーンな文字列として送ったプロンプトには、照合に使える
+uuid がありません（0.2.9 以降、`waitForBackgroundAgents(true)` の場合は SDK がすべてのプロンプトを uuid 付きで
+送りますが、それは SDK 自身が生成したものです）。その場合、`origin` が null または `HUMAN` であることはベストエフォートの目安にすぎません。
 `MessageOriginExample` がこの往復を実行します。フィールドの詳細：
 [ResultMessage → userMessageUuid と userMessageUuids](./api-message-types.md#usermessageuuid-と-usermessageuuids)。
 

@@ -11,6 +11,7 @@ Las conversaciones interactivas permiten intercambios con estado y de varios tur
 - [Gestión de la conexión](#gestión-de-la-conexión)
 - [Enviar mensajes](#enviar-mensajes)
 - [Recibir mensajes](#recibir-mensajes)
+  - [Esperar a los subagentes en segundo plano](#esperar-a-los-subagentes-en-segundo-plano)
 - [Métodos de control](#métodos-de-control)
 - [Gestión de sesiones](#gestión-de-sesiones)
 - [Seguridad entre hilos](#seguridad-entre-hilos)
@@ -190,6 +191,10 @@ try (var client = ClaudeSDK.createClient()) {
 
 También es seguro desde dentro de un callback `canUseTool`, de un hook o de una herramienta MCP del SDK, y desde un hilo con el indicador de interrupción activado: el CLI sigue recibiendo el EOF de stdin y su periodo de gracia, y el indicador se conserva. La petición que atiende el callback que llama queda sin respuesta.
 
+También es seguro desde dentro de un bucle `receiveResponse()` o `receiveMessages()`: el bucle termina sin error, con o sin [`waitForBackgroundAgents`](#esperar-a-los-subagentes-en-segundo-plano), y los mensajes que aún no ha leído se descartan. Un bucle en otro hilo termina del mismo modo.
+
+**Periodo de gracia**: una vez cerrado el stdin, Claude Code dispone de 5 segundos para salir por su cuenta. Si después de eso sigue en ejecución, por ejemplo aún escribiendo una respuesta o ejecutando un subagente en segundo plano, el SDK lo detiene y el trabajo sin terminar se pierde. Desde la 0.2.9 esto se registra como un único `WARNING` (mediante `java.util.logging`) que indica el id del proceso del CLI. Para dejar que los subagentes en segundo plano terminen antes de desconectar, consulta [Esperar a los subagentes en segundo plano](#esperar-a-los-subagentes-en-segundo-plano).
+
 ## Enviar mensajes
 
 ### sendMessage(String prompt)
@@ -293,9 +298,54 @@ for (Message msg : response) {
 
 **Características**:
 - Bloquea hasta que haya mensajes disponibles
-- Se detiene en el ResultMessage y se cierra automáticamente
+- Se detiene en el ResultMessage y se cierra automáticamente (con `waitForBackgroundAgents(true)`, en el punto en que Claude Code informa de que está inactivo; consulta [más abajo](#esperar-a-los-subagentes-en-segundo-plano))
 - Devuelve todos los mensajes de una respuesta
 - Una interrupción durante la espera lanza `ClaudeSDKException`, igual que con `receiveMessages()`
+- `disconnect()`, desde el cuerpo del bucle o desde otro hilo, la termina antes de tiempo y sin error
+
+### Esperar a los subagentes en segundo plano
+
+*Desde la 0.2.9.* Por defecto, `receiveResponse()` se detiene en el primer `ResultMessage`. Un subagente que Claude lanzó en segundo plano puede seguir en ejecución en ese momento. Cuando termina, Claude ejecuta un turno propio para tratar su resultado, y los mensajes de ese turno esperan a tu siguiente lectura. Si llamas a `disconnect()` mientras el subagente sigue en ejecución, Claude Code se detiene tras su periodo de gracia y el trabajo del subagente se pierde.
+
+`waitForBackgroundAgents(true)` hace que `receiveResponse()` siga leyendo más allá del `ResultMessage` mientras Claude Code informe de que sigue ocupado, y que entregue los turnos que ejecuta cuando termina el trabajo en segundo plano, incluidos sus objetos `ResultMessage`, hasta que Claude Code informa de que está inactivo:
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+    .waitForBackgroundAgents(true)
+    .build();
+
+try (var client = ClaudeSDK.createClient(options)) {
+    client.connect();
+    client.query("Launch a background agent to review the tests, then report back.");
+
+    int results = 0;
+    for (Message msg : client.receiveResponse()) {
+        if (msg instanceof AssistantMessage assistant) {
+            System.out.println(assistant.getTextContent());
+        } else if (msg instanceof ResultMessage) {
+            results++;   // one per turn: your prompt's, then each follow-up
+        }
+    }
+    System.out.println("Turns read: " + results);
+}
+```
+
+Qué cambia con la opción activada:
+
+- Una respuesta puede contener varios objetos `ResultMessage`, y su último mensaje no siempre es un `ResultMessage`. Si llamas a `interrupt()` entre turnos y después lees lo que queda, puede no contener ninguno.
+- Enviar otro prompt después de que haya llegado la respuesta al tuyo termina la respuesta actual; los turnos del prompt nuevo pertenecen a la siguiente llamada a `receiveResponse()`.
+- Mientras siga en ejecución un subagente o workflow en segundo plano cuyo inicio vio el SDK, la espera no tiene límite de tiempo. Cualquier otra cosa que mantenga ocupado a Claude Code entre turnos termina la espera cuando transcurren `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` milisegundos sin que empiece ningún turno nuevo. El valor se lee del `env` de las opciones y, si no, del entorno del proceso; por defecto son 10 minutos, y `0` significa sin límite. El reloj se detiene mientras Claude Code espera a que tu callback `canUseTool` responda a una petición de permiso.
+- Cada prompt que escribe el client se envía con un `uuid`, para poder asociar los resultados con los prompts a los que responden. Se conserva un `uuid` de cadena no vacía que definas en un mensaje pasado a `query(Iterator)`.
+- `receiveMessages()` no cambia: los marcos de estado de sesión en los que se apoya la espera nunca se entregan ahí.
+
+Límites:
+
+- No se espera a un comando de shell en segundo plano (`Bash` con `run_in_background`): Claude Code no considera que uno de ellos lo mantenga ocupado.
+- Necesita Claude Code 2.1.284 o posterior. Con `CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0` o `CLAUDE_CODE_SDK_READS_SESSION_STATE=0` establecidas, no tiene efecto y `receiveResponse()` se detiene en el primer resultado, como antes.
+- La opción se lee cuando se inicia la sesión (en `connect()`).
+- `ClaudeSDK.query()` la ignora. Con esa API de un solo uso, leer los mensajes hasta el final es lo que permite que los subagentes en segundo plano terminen.
+
+`disconnect()` dentro del bucle sigue terminando la respuesta de inmediato y sin error. Equivale a `wait_for_background_agents` del SDK de Python.
 
 ### Procesar mensajes
 

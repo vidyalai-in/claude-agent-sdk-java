@@ -71,6 +71,11 @@ public static List<Message> query(
 시점](#질의가-반환되는-시점) 참고). `verbatimPrompts(true)`이면 각 메시지는 사본에
 `client_composed: true`가 붙은 채로 기록되며, 여러분의 Map은 수정되지 않습니다.
 
+빈 스트림은 훅이 지연시킨 도구 호출이 있는 세션을 재개하는 방법입니다. 0.2.9부터는 스트림이 프롬프트
+없이 끝났지만 CLI가 진행 중인 실행(재개 시 다시 실행하는 지연된 호출 등)을 보고하면, 그 실행이 끝날
+때까지 stdin이 열려 있으므로 훅과 `canUseTool`이 그 호출에 대해 질의를 받습니다.
+[훅 → 지연된 호출 재개하기](./feature-hooks.md#지연된-호출-재개하기)를 참고하세요.
+
 ### query(..., Transport transport)
 
 ```java
@@ -95,6 +100,16 @@ CLI가 `result` 이후에도 — 예를 들어 끝난 백그라운드 서브에�
 - 그렇지 않으면 진행 중인 백그라운드 작업이 없는 첫 `result`에서;
 - 또는 CLI가 계속 `running`을 보고하는 동안, 새 턴 없이
   `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`(기본 10분, `0` = 제한 없음)가 지난 뒤.
+
+프롬프트 스트림이 비어 있고 위 항목 중 하나라도 구성되어 있으면, CLI가 진행 중인 실행을 보고하지 않는
+한 stdin은 즉시 닫힙니다. 진행 중인 실행이 있으면 결과 여부와 상관없이 어떤 `idle`이든 대기를
+끝냅니다(0.2.9부터).
+
+`ClaudeAgentOptions.waitForBackgroundAgents`는 여기서 아무 효과가 없습니다. 이 옵션은
+`ClaudeSDKClient.receiveResponse()`만 바꿉니다. 백그라운드 서브에이전트가 끝날 수 있게 하는 것은
+`query(...)`를 끝까지 읽는 것입니다. SDK가 Claude Code를 닫아야 할 때(stdin이 닫히고 5초 뒤) 예를 들어
+질의가 인터럽트되어 아직 실행 중이라면, 프로세스는 중지되고 0.2.9부터 끝내지 못한 작업이 사라졌다는
+`WARNING`이 기록됩니다.
 
 [아키텍처 → stdin 수명 주기](./architecture.md#stdin-수명-주기와-실행의-끝)와
 [에이전트 → 백그라운드 서브에이전트와 콜백](./feature-agents.md#백그라운드-서브에이전트와-콜백)을
@@ -127,7 +142,8 @@ try {
 [`ResultException`](./api-exceptions.md#resultexception)입니다.
 
 [`ClaudeSDKClient`](./api-claude-sdk-client.md)의 스트리밍 API에는 애초에 이 예외가 필요 없었습니다.
-메시지를 도착하는 대로 넘겨주고, `receiveResponse()`는 `ResultMessage`에서 멈추니까요 — 그 `isError()`와
+메시지를 도착하는 대로 넘겨주고, `receiveResponse()`는 `ResultMessage`에서 멈추니까요(`waitForBackgroundAgents(true)`를 쓰면 여러 개를
+반환할 수 있습니다) — 그 `isError()`와
 `subtype()`을 직접 확인하세요. [예외](./api-exceptions.md#queryfailedexception)를 참고하세요.
 
 ## 편의 메서드

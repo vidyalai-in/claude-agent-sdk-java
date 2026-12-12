@@ -39,27 +39,29 @@ Transport transport = new SubprocessCLITransport(options);
 - 버퍼링된 읽기
 - stderr 콜백 지원
 - 자동 정리
-- 유예 기간을 둔 정상 종료(stdin EOF 이후 SIGTERM을 보내기 전에, 서브프로세스가 세션 파일을 비울 때까지 기다림)
+- 유예 기간을 둔 정상 종료(stdin EOF 이후 SIGTERM을 보내기 전에, 서브프로세스가 세션 파일을 비울 때까지 기다리며, 아직 실행 중인 CLI를 중지해야 할 때는 `WARNING`을 기록함. 아래의 **제한된 `close()`** 참고)
 - 기본적으로 `CLAUDE_CODE_ENTRYPOINT=sdk-java` 설정(`ClaudeAgentOptions.env()`로 덮어쓸 수 있음)
 - 호출자의 `env()`나 상속된 환경에 (대소문자와 무관하게) 이미 그 이름이 있지 않으면 `CLAUDE_CODE_SDK_READS_SESSION_STATE=1`을 설정해, CLI가 `sdk_host_only`가 표시된 `session_state_changed` 프레임을 보고하게 합니다. `QueryHandler`는 이를 읽어 stdin을 닫을 수 있는 시점을 판단하고, 소비자에게 닿기 전에 걸러 냅니다. [아키텍처 → stdin 수명 주기](./architecture.md#stdin-수명-주기와-실행의-끝)를 참고하세요. 전송 계층이 설정하는 변수의 전체 목록은 [구성 옵션 → env()](./feature-configuration-options.md#env)에 있습니다.
 - CLI 버전을 첫 번째 `system`/`init` 메시지의 `claude_code_version` 필드에서 전송마다 한 번 확인하므로, `cliPath`는 세션을 시작할 때만 실행됩니다(별도의 `<cli> -v` 프로브는 없습니다). CLI가 버전을 보고하지 않으면 `WARNING`을 기록합니다. 2.0.0 미만 버전과 초기 2.0 릴리스는 버전을 보내지 않습니다. 또한 `verbatimPrompts`가 켜져 있는데 CLI가 2.1.248 미만이거나(`client_composed`를 무시함) 버전을 보고하지 않을 때도(`unknown`으로 표시) 경고합니다. `CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK`를 설정하면 이 확인을 끕니다.
-- 둘 다 설정되어 있으면 `settings`를 `sandbox`와 하나의 `--settings` 값으로 병합하며, 설정을 불러올 수 없으면 설정을 버리는 대신 `connect()`를 `CLIConnectionException`으로 실패시킵니다. [구성 옵션 → settings()](./feature-configuration-options.md#settings)를 참고하세요.
+- `sandbox` 옵션을 `settings`의 `sandbox` 블록에 키 단위로 병합하고(0.2.9부터. 이전에는 블록을 대체했습니다), 그 결과를 하나의 `--settings` 값으로 보냅니다. 설정을 불러올 수 없으면 설정을 버리는 대신 `connect()`를 `CLIConnectionException`으로 실패시킵니다. [구성 옵션 → sandbox()](./feature-configuration-options.md#sandbox)와 [settings()](./feature-configuration-options.md#settings)를 참고하세요.
 
 ### CLI 플래그 전달
 
-`SubprocessCLITransport.buildCommand()`는 `ClaudeAgentOptions`를 CLI 플래그로 옮깁니다. 최근 옵션과
-관련된 주요 플래그는 다음과 같습니다:
+`SubprocessCLITransport.buildCommand()`는 `ClaudeAgentOptions`를 CLI 플래그로 옮깁니다. 0.2.9부터 옵션의
+값은 하나의 `--flag=value` 인자로 플래그에 붙습니다. 예외는 [`--flag=value` 형태의 옵션 값](#--flagvalue-형태의-옵션-값-029)을
+참고하세요. 최근 옵션과 관련된 주요 플래그는 다음과 같습니다:
 
 | 옵션 | CLI 플래그 | 참고 |
 |---|---|---|
 | `sessionStore(...)` | `--session-mirror` | `sessionStore != null`일 때 추가됩니다. CLI에게 stdout으로 `transcript_mirror` 프레임을 내보내라고 알리고, SDK가 그것을 걷어내어 설정된 `SessionStore`로 전달합니다. |
-| `thinking(ThinkingConfigAdaptive(SUMMARIZED))` | `--thinking adaptive --thinking-display summarized` | `--thinking-display`는 `Adaptive`와 `Enabled` 구성에서만(그리고 `display != null`일 때만) 전달됩니다. `Disabled`는 결코 내보내지 않습니다. |
-| `thinking(ThinkingConfigEnabled(20000, OMITTED))` | `--max-thinking-tokens 20000 --thinking-display omitted` | `display`가 설정되면 두 플래그가 함께 나갑니다. |
-| `systemPrompt(SystemPromptCustom.of(p, …))` | `--system-prompt <p>` | 일반 문자열과 같습니다. `snapshot`은 대신 `initialize` 요청에 실려 갑니다. |
-| `plugins(List.of(SdkPluginConfig.local(dir)))` | `--plugin-dir <dir>` | `local` 플러그인마다 하나씩. 다른 타입은 `IllegalArgumentException`을 던집니다(0.2.6 이전에는 건너뜀). |
-| `thinking(ThinkingConfigEnabled(0))` | `--max-thinking-tokens 0` | Python SDK와 마찬가지로 0 예산도 받아서 전송합니다. |
+| `thinking(ThinkingConfigAdaptive(SUMMARIZED))` | `--thinking=adaptive --thinking-display=summarized` | `--thinking-display`는 `Adaptive`와 `Enabled` 구성에서만(그리고 `display != null`일 때만) 전달됩니다. `Disabled`는 결코 내보내지 않습니다. |
+| `thinking(ThinkingConfigEnabled(20000, OMITTED))` | `--max-thinking-tokens=20000 --thinking-display=omitted` | `display`가 설정되면 두 플래그가 함께 나갑니다. |
+| `systemPrompt(SystemPromptCustom.of(p, …))` | `--system-prompt=<p>` | 일반 문자열과 같습니다. `snapshot`은 대신 `initialize` 요청에 실려 갑니다. `p`가 null이면 `CLIConnectionException`을 던집니다(0.2.9부터). |
+| `plugins(List.of(SdkPluginConfig.local(dir)))` | `--plugin-dir=<dir>` | `local` 플러그인마다 하나씩. 다른 타입은 `IllegalArgumentException`을 던집니다(0.2.6 이전에는 건너뜀). `dir`이 null이면 `CLIConnectionException`을 던집니다(0.2.9부터). |
+| `thinking(ThinkingConfigEnabled(0))` | `--max-thinking-tokens=0` | Python SDK와 마찬가지로 0 예산도 받아서 전송합니다. |
+| `continueConversation(true)` | `--continue` | `sessionStore`가 없을 때만(0.2.9부터). 저장소가 있으면 SDK가 이어갈 세션을 저장소에서 찾아 `--resume=<id>`로 재개하며, 저장소에 이어갈 것이 없으면(세션이 없거나 곁가지만 있으면) 새 세션을 시작합니다. 0.2.9 이전에는 CLI가 여전히 `--continue`를 받아 cwd의 가장 최근 로컬 트랜스크립트를 이어갔는데, 저장소는 그것을 본 적이 없을 수도 있었습니다. |
 | `maxTurns(0)`, `model("")`, `fallbackModel("")`, `permissionPromptToolName("")`, `resume("")`, `sessionId("")`, `settings("")`, `mcpServersJson("")` | *(없음)* | Python이 거짓 값을 생략하듯 빈 문자열과 `0`은 생략됩니다(0.2.6부터). |
-| `mcpServers(Map)`, `outputFormat(json_schema)` | `--mcp-config`, `--json-schema` | 직렬화할 수 없는 값은 플래그를 빠뜨리는 대신 `connect()`를 `CLIConnectionException`으로 실패시킵니다. |
+| `mcpServers(Map)`, `outputFormat(json_schema)` | `--mcp-config <json>`, `--json-schema=<json>` | 직렬화할 수 없는 값은 플래그를 빠뜨리는 대신 `connect()`를 `CLIConnectionException`으로 실패시킵니다. |
 
 **stderr 파이프**: stderr는 `options.stderrCallback() != null`일 때만 파이프됩니다. 그렇지 않으면 CLI가 JVM의
 stderr를 물려받습니다(0.2.6부터, Python SDK의 `stderr=None`과 동일). 이전에는 파이프되었지만 읽히지 않아서, 파이프
@@ -80,9 +82,20 @@ CLI의 자세한 디버그 출력을 얻으려면 `extraArgs(Map.of("debug-file"
 1. stdin을 닫기 위해 쓰기 잠금을 최대 5초 기다려 잡습니다. 쓰기가 여전히 잠금을 쥐고 있으면 stdin을 닫지 않고 CLI를
    멈추며, 쓰기가 잠금을 놓으면 나중에 다른 스레드에서 stdin을 닫습니다.
 2. stdin EOF 후 CLI가 세션 파일을 플러시할 수 있도록 종료를 최대 5초 기다립니다.
-3. SIGTERM을 보내고 최대 5초 기다립니다.
-4. SIGKILL을 보내고 최대 5초 기다립니다.
+3. CLI가 아직 실행 중이면 `WARNING`을 하나 기록한 뒤(0.2.9부터) SIGTERM을 보내고 최대 5초 기다립니다. 경고는 CLI의
+   pid와 유예 시간을 알려 주고, 진행 중이던 응답, 서브에이전트, 백그라운드 셸 명령 같은 끝내지 못한 작업이
+   사라졌다고 말하며, `ClaudeSDK.query()`를 끝까지 읽거나, `waitForBackgroundAgents(true)`를 설정하고 연결을
+   끊기 전에 `receiveResponse()`를 끝까지 읽으라고 제안합니다([대화형 세션 → 백그라운드 서브에이전트 기다리기](./feature-interactive-conversations.md#백그라운드-서브에이전트-기다리기) 참고).
+   그 사이에 CLI가 종료했다면 아무것도 기록하지 않습니다.
+4. 그래도 실행 중이면 SIGKILL을 보내고 최대 5초 기다립니다. 이 단계는 `FINE` 수준으로 기록됩니다(0.2.9부터.
+   이전에는 SIGTERM 단계와 마찬가지로 `WARNING`이었습니다).
 5. stderr와 stdout 리더 실행기를 종료하고(2초, 이어서 강제로 1초), 그 아래의 파이프를 닫습니다.
+
+3단계의 경고는 다음과 같습니다:
+
+```
+Claude Code (pid 12345) was still running 5 seconds after its input was closed, so the SDK stopped it. Any unfinished work was lost, such as a reply in progress, a sub-agent or a background shell command. To let background sub-agents finish, read ClaudeSDK.query() to the end, or set ClaudeAgentOptions.waitForBackgroundAgents(true) and read ClaudeSDKClient.receiveResponse() to the end before disconnecting.
+```
 
 인터럽트는 이 대기 시간을 줄이지 않습니다. `close()`는 실행되는 동안 인터럽트 플래그를 지웠다가 반환할 때 다시
 설정하므로, 플래그가 설정된 호출자나 도중에 인터럽트된 호출자도 stdin을 닫고 CLI에 유예 시간을 줍니다.
@@ -108,6 +121,62 @@ ID를 읽는 "내 세션 재개" 엔드포인트 등)은 임의의 CLI 플래그
 argv 수준의 문제이고(옵션당 인자 하나, **셸은 전혀 개입하지 않음**) 명령 실행이 아니라 플래그
 주입이며, 신뢰할 수 없는 입력을 이 옵션들로 전달하는 앱에만 영향을 줍니다. `buildCommand()`의 다른
 곳에서 이미 쓰고 있는 `--setting-sources=` 방식과 일치합니다.
+
+0.2.9부터 이 형태는 더 이상 이 두 옵션만의 것이 아닙니다. 모든 옵션 값이 `--flag=value`로 나갑니다. 다음
+절을 참고하세요.
+
+### `--flag=value` 형태의 옵션 값 (0.2.9)
+
+**호환성이 깨지는 변경.** 0.2.9부터 `buildCommand()`는 각 옵션의 값을 하나의 `--flag=value` 인자로 플래그에
+붙입니다. 이전에는 두 개의 인자(`--flag`, `value`)로 보냈습니다. 그렇지 않으면 시스템 프롬프트, 모델 이름,
+디렉터리처럼 대시로 시작하는 값을 CLI가 독립된 옵션으로 읽을 수 있습니다. CLI에게는 첫 번째 `=` 뒤의 모든
+것이 값이며, 비어 있거나 대시로 시작하거나 다른 옵션처럼 보여도 마찬가지입니다. 이는 위의 0.1.19
+`resume`/`sessionId` 강화를 Python SDK처럼 모든 옵션으로 확장한 것입니다(#1501).
+
+| 옵션 | 0.2.9 이전 | 0.2.9부터 |
+|---|---|---|
+| `model("claude-sonnet-5")` | `--model`, `claude-sonnet-5` | `--model=claude-sonnet-5` |
+| `systemPrompt("-v is verbose")` | `--system-prompt`, `-v is verbose` | `--system-prompt=-v is verbose` |
+| `systemPrompt` 없음 | `--system-prompt`, `""` | `--system-prompt=` |
+| `tools(List.of())` | `--tools`, `""` | `--tools=` (모든 도구 비활성화) |
+| `addDirs(List.of(Path.of("/libs")))` | `--add-dir`, `/libs` | `--add-dir=/libs` |
+| `thinking(new ThinkingConfigDisabled())` | `--thinking`, `disabled` | `--thinking=disabled` |
+
+`--append-system-prompt`, `--system-prompt-file`, `--allowedTools`, `--disallowedTools`, `--max-turns`,
+`--max-budget-usd`, `--task-budget`, `--fallback-model`, `--betas`, `--permission-prompt-tool`,
+`--permission-mode`, `--resume-session-at`, `--resume-drops-turn`, `--setting-sources`, `--plugin-dir`,
+`--max-thinking-tokens`, `--thinking-display`, `--effort`, `--json-schema`에도 똑같이 적용됩니다. 값이 없는
+플래그(`--continue`, `--fork-session`, `--include-partial-messages`, `--include-hook-events`,
+`--strict-mcp-config`, `--session-mirror`, `--verbose`)는 바뀌지 않습니다.
+
+다음은 두 개의 인자를 유지합니다:
+
+| 플래그 | 내보내는 형태 | 이유 |
+|---|---|---|
+| `--output-format`, `--input-format` | `--output-format`, `stream-json` / `--input-format`, `stream-json` | SDK가 항상 보내는 고정 값입니다. |
+| `--settings` (`settings` 옵션, 또는 `sandbox`와 병합된 설정) | `--settings`, `<value>` | Claude Code 2.0.69 이하는 `--settings=<value>`를 무시합니다. `-`로 시작하는 값은 파일 경로일 수밖에 없으므로 `./<value>`로 보냅니다. 같은 파일을 가리키면서 더 이상 옵션으로 읽히지 않습니다. |
+| `mcpServers(Map)`의 `--mcp-config` | `--mcp-config`, `<json>` | TypeScript SDK가 보내는 방식과 같습니다. JSON은 `{`로 시작하므로 CLI가 옵션으로 읽을 수 없습니다. |
+| `mcpServers(Path)`나 `mcpServersJson(String)`의 `--mcp-config` | `--mcp-config`, `<value>` | 맵 형태와 같지만, `-`로 시작하는 값(경로만 그럴 수 있음)은 `--mcp-config=<value>`로 붙여 보냅니다. |
+| `extraArgs` 항목 | `--<key>`, `<value>` | `extraArgs`는 CLI가 값 없이 선언한 플래그를 가리킬 수 있고, CLI는 그런 플래그에 대한 `--flag=value`를 거부합니다. `-`로 시작하는 값은 붙여 보냅니다. [`extraArgs` 값 묶기](#extraargs-값-묶기-0121)를 참고하세요. |
+
+**null 값은 예외를 던집니다.** 플래그에 null로 도달한 값은 아무것도 실행하기 전에 그 플래그를 명시한
+`CLIConnectionException`으로 `connect()`를 실패시킵니다:
+
+```
+The value for --system-prompt is null. Set it to a string or path, or remove the option.
+```
+
+이는 `prompt`가 null인 `SystemPromptCustom`(`--system-prompt`), `path`가 null인 `SystemPromptFile`
+(`--system-prompt-file`), `path`가 null인 로컬 `SdkPluginConfig`(`--plugin-dir`)에 적용됩니다. 설정하지 않은
+옵션은 이 검사에 도달하지 않습니다. 플래그를 보내지 않거나, `systemPrompt`의 경우 빈 값(`--system-prompt=`)을
+보냅니다.
+
+**`cliPath` 래퍼.** 모든 명령줄의 모양이 바뀝니다. 인자를 기록하거나 거르거나 다시 쓰기 위해 `--flag value`
+쌍을 직접 파싱하는 `cliPath`의 래퍼 스크립트는 `--flag=value`도 받아들여야 합니다. 인자를 그대로 넘기는
+래퍼(`exec claude "$@"`)는 바꿀 필요가 없습니다.
+
+[Windows 배치 CLI 옵트인](#windows-배치-cli-옵트인-0122)을 쓰는 경우, 문제가 된 값이 플래그에 붙어 있어도 인자
+검사는 여전히 그 플래그를 명시합니다(`the value of --resume`).
 
 ### 줄 구분과 백프레셔 (0.2.6)
 
@@ -254,6 +323,16 @@ ClaudeAgentOptions.builder().resume("Refactor the parser (part 2)").build();
 
 항목은 맵의 순회 순서대로 내보내집니다(0.2.6부터). 따라서 플래그 순서가 중요하면 `LinkedHashMap`을 넘기세요.
 
+0.2.9에서 SDK 자체 옵션이 `--flag=value`로 바뀔 때도 `extraArgs`의 일반 값은 두 개의 인자 형태를
+유지합니다([`--flag=value` 형태의 옵션 값](#--flagvalue-형태의-옵션-값-029) 참고). 추가 인자는 CLI가 값 없이
+선언한 플래그일 수 있고, CLI는 그런 플래그에 대한 `--flag=value`를 거부하기 때문입니다.
+
+`sandbox`가 설정되어 있으면 `"settings"` 항목은 독립된 플래그로 전송되지 않습니다(0.2.9부터). Claude Code는
+마지막 `--settings` 플래그만 읽으므로, 두 번째 플래그가 병합된 설정과 샌드박스 값을 대체하곤 했습니다. 대신
+`settings` 옵션이 null이면 그 항목의 값을 그 자리에 쓰고 샌드박스와 병합합니다. 빈 값은 설정 없음으로
+취급합니다. `settings`도 설정되어 있으면 그 항목은 버려집니다. [구성 옵션 → sandbox()](./feature-configuration-options.md#sandbox)를
+참고하세요.
+
 ### Windows: 배치 CLI 옵트인 (0.1.22)
 
 npm으로 설치한 `claude.cmd`에서 벗어날 수 없는 배포 환경 — 예를 들어 중앙에서 관리되는 소프트웨어
@@ -334,7 +413,7 @@ POSIX는 전 구간에서 영향을 받지 않습니다 — cmd.exe 경유가 �
 
 ### skill 이름을 통한 `--allowedTools` 주입 (0.1.22)
 
-위의 세 가지 강화는 *argv* 경계에 관한 것이었습니다 — 옵션당 인자 하나, 셸은 개입하지 않습니다. 이것은
+위의 강화들은 *argv* 경계에 관한 것이었습니다 — 옵션당 인자 하나, 셸은 개입하지 않습니다. 이것은
 다릅니다: **단일 인자의 값 안쪽**에서 일어나는 주입입니다.
 
 `applySkillsDefaults()`는 각 `ClaudeAgentOptions.skills(List)` 항목을 `Skill(<name>)`로 만들고, 그

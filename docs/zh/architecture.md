@@ -81,8 +81,9 @@ SDK 采用分层架构，各层职责清晰分离：
 - **关键方法**：
   - `connect()` —— 建立连接
   - `sendMessage()` / `query()` —— 发送消息
-  - `receiveMessages()` / `receiveResponse()` —— 接收消息
+  - `receiveMessages()` / `receiveResponse()` —— 接收消息。启用 `waitForBackgroundAgents(true)`（自 0.2.9 起）时，`receiveResponse()` 返回一个 `UntilIdleIterator`，它会越过 `ResultMessage` 继续读取，直到 CLI 报告空闲（参见[读取到空闲为止](#读取到空闲为止waitforbackgroundagents)）
   - 控制方法：`interrupt()`、`setModel()`、`setPermissionMode()` 等
+  - 在接收循环内部调用 `disconnect()` / `close()` 会无错误地结束该循环
 - **线程安全**：部分线程安全，并有明确文档化的保证。`connect()`、`disconnect()` 和 `close()` 在同一把生命周期锁上串行执行（自 0.2.6 起）；在 `connect()` 期间到来的 `close()` 会使连接操作释放一切并抛出 `IllegalStateException`
 - **资源管理**：实现 AutoCloseable 以便正确清理
 
@@ -107,7 +108,7 @@ SDK 采用分层架构，各层职责清晰分离：
   - MCP：`mcpServers()`
   - Agent：`agents()`（通过 stdin 的 initialize 请求发送，无大小限制）
   - 系统提示词：`systemPrompt()` —— 字符串、`SystemPromptPreset`、`SystemPromptCustom` 或 `SystemPromptFile`
-  - 高级：`sandbox()`、`outputFormat()`、`enableFileCheckpointing()`、`forwardSubagentText()`、`verbatimPrompts()`
+  - 高级：`sandbox()`（自 0.2.9 起按键合并进 `settings` 的 `sandbox` 块）、`outputFormat()`、`enableFileCheckpointing()`、`forwardSubagentText()`、`verbatimPrompts()`、`askWhenAutoModeCannotCheck()`、`waitForBackgroundAgents()`
 
 **设计模式**：Builder + 不可变对象
 
@@ -120,9 +121,11 @@ SDK 采用分层架构，各层职责清晰分离：
   - 钩子回调
   - 工具权限回调
   - 消息流式传输
-  - 初始化握手（包含钩子、agent 定义、`excludeDynamicSections`、`systemPromptSnapshot`、技能白名单与 `forwardSubagentText`）
+  - 初始化握手（包含钩子、agent 定义、`excludeDynamicSections`、`systemPromptSnapshot`、技能白名单、`forwardSubagentText`，以及自 0.2.9 起仅在为 true 时发送的 `askWhenAutoModeCannotCheck`）
   - **提示词标记**：启用 `verbatimPrompts` 时，`streamInput()` 写出的每条用户消息都会带上 `client_composed: true`（由 `stampUserMessage` 完成，它复制而不修改原对象）；`ClaudeSDKClient` 也以同样方式标记自己写出的消息
-  - **运行结束跟踪**：依据 CLI 的 `session_state_changed` 帧、进行中任务台账以及轮次间上限来决定 stdin 何时可以关闭，并丢弃 SDK 请求的 `sdk_host_only` 状态帧（参见 [stdin 的生命周期](#stdin-的生命周期与一次运行的结束)）
+  - **提示词跟踪**（自 0.2.9 起，仅在 `readUntilIdle`，即 `waitForBackgroundAgents` 下）：`trackPrompt()` 为每条用户消息赋予一个 `uuid`（在副本上进行，保留调用方已设置的非空字符串 uuid），并把它记为未应答，直到某个结果应答了它；参见[读取到空闲为止](#读取到空闲为止waitforbackgroundagents)
+  - **运行结束跟踪**：依据 CLI 的 `session_state_changed` 帧、进行中任务台账以及轮次间上限来决定 stdin 何时可以关闭，并丢弃 SDK 请求的 `sdk_host_only` 状态帧，除非 `readUntilIdle` 为 `receiveResponse()` 保留它们（参见 [stdin 的生命周期](#stdin-的生命周期与一次运行的结束)）
+  - **权限应答**：把 `autoModeUnchecked` 传入 `canUseTool` 的上下文（仅当请求中为 JSON `true` 时才为 true，由 `StrictBooleanDeserializer` 读取），并且自 0.2.9 起，把消息为 null、空字符串或空白的 `PermissionResultDeny` 以 `"Permission to use <tool> has been denied."` 发送，因为 CLI 可能会把该消息放进错误工具结果中，而 API 会拒绝空的错误工具结果
   - MCP 服务器的生命周期管理
   - **可操作的错误替换**：在读取流的过程中跟踪最近一次错误结果的负载；当 `ProcessException` 跟在一个
     `is_error=true` 的 result 之后时，它会被替换为携带该负载的 `ResultException`，其消息为
@@ -208,7 +211,26 @@ SDK 采用分层架构，各层职责清晰分离：
   - 派生失败：只有可执行文件缺失才是 `CLINotFoundException`；其他任何失败都是 `CLIConnectionException`，
     并链接其 cause
   - 有时限的 `close()`：写锁 5 秒，stdin EOF 后等待 CLI 退出 5 秒，SIGTERM 后 5 秒，SIGKILL 后 5 秒。中断
-    不会缩短任何一步：被中断的调用者仍会发送 stdin EOF 并等满宽限期，返回时中断标志会被重新设置
+    不会缩短任何一步：被中断的调用者仍会发送 stdin EOF 并等满宽限期，返回时中断标志会被重新设置。自 0.2.9
+    起，宽限期过后仍存活的 CLI 会在 SIGTERM 之前得到一条 `WARNING`（`stoppedRunningCliWarning`）：它指明 pid 与
+    宽限期，说明未完成的工作（例如回复、子 agent 或后台 shell 命令）已经丢失，并建议把 `ClaudeSDK.query()` 读到
+    结束或使用 `waitForBackgroundAgents(true)`。SIGKILL 这一后备步骤以 `FINE` 级别记录
+  - **参数形式**（自 0.2.9 起）：每个选项取值都以单个 `--flag=value` 参数发出（`flagWithValue`），因此以短横线开头的
+    取值（系统提示词、模型名称、目录）永远不会被读作一个独立的标志；只有固定的 `stream-json` 取值保持分开。例外
+    情况是刻意保持两个参数的：`--settings`（Claude Code 2.0.69 及更早版本会忽略 `--settings=<value>`；以 `-` 开头的
+    取值只可能是路径，会加上 `./` 前缀）、由服务器 map 构建的 `--mcp-config` JSON，以及不以 `-` 开头的
+    `String`/`Path` 形式 `mcpServers` 或 `extraArgs` 取值（`flagAndValue`；`extraArgs` 可能指定一个声明为不带取值的
+    标志，而 CLI 会拒绝这类标志的 `--flag=value` 形式）。需要取值的标志收到 null 取值时（`SystemPromptCustom.prompt`、
+    `SystemPromptFile.path`、插件路径），会抛出指明该标志的 `CLIConnectionException`
+  - **沙箱合并**（自 0.2.9 起）：设置了 `sandbox` 时，该选项会按键合并到 `settings` 的 `sandbox` 块之上
+    （`mergeSandboxSettings`），而不是替换它。嵌套对象会合并，但 `ripgrep` 和 `network.tlsTerminate` 会被整体替换；
+    `filesystem.denyRead`、`filesystem.denyWrite`、`network.deniedDomains`、`credentials.files` 和
+    `credentials.envVars` 会被合并（settings 中的条目在前，重复的字符串被去掉）；该选项设置的其他任何键都优先。
+    `filesystem.disabled: true` 与 `settings` 中的代理端口在会抵消该选项时会被丢弃。`extraArgs` 中的 `"settings"` 会
+    代替为 null 的 `settings`，此时永远不会作为第二个 `--settings` 标志发送
+  - 仅在没有 `sessionStore` 时才发送 `--continue`（自 0.2.9 起）：有存储时，存储中存在的会话已经由
+    [SessionResume](#sessionresume内部) 改写为 `--resume`，而没有可继续内容的存储会开始一个新会话，而不是让 CLI
+    继续一份存储从未见过的本地会话记录
   - 自动清理进程
   - **JVM 关闭钩子**：一个静态的 `ConcurrentHashMap.newKeySet()` 跟踪每个被派生的 `Process`；在类初始化
     时注册的 `Runtime.addShutdownHook` 会对每个仍存活的子进程调用 `destroy()`，从而在父 JVM 先于
@@ -318,13 +340,21 @@ SDK 采用分层架构，各层职责清晰分离：
 #### SessionResume（内部）
 - **用途**：把已存储的会话物化到临时的 `CLAUDE_CONFIG_DIR`，以便 CLI 子进程能从本地磁盘恢复。
 - **流程**：
-  1. 通过 `store.loadAsync()` 加载条目（对于 `continueConversation`，则选出最近修改过的非支线会话）。
+  1. 通过 `store.loadAsync()` 加载条目（对于 `continueConversation`，则选出最近修改过的非支线会话）。当存储中
+     没有可恢复或可继续的内容时，不会物化任何东西；自 0.2.9 起，传输层随后会省略 `--continue`，因此
+     `continueConversation` 会开始一个新会话。
   2. 把 JSONL 写入一个布局类似 `~/.claude/` 的临时目录。
   3. 复制 `.credentials.json`（其中的 `refreshToken` 会被抹去，以防从临时目录消耗令牌）与
      `.claude.json`。在 macOS 上，当 `CLAUDE_CONFIG_DIR`、`ANTHROPIC_API_KEY` 和 `CLAUDE_CODE_OAUTH_TOKEN`
-     都未设置时，会改为从钥匙串读取登录信息（`security find-generic-password`），与 Python SDK 一致。
+     都未设置时，会改为从钥匙串读取登录信息（`security find-generic-password`），与 Python SDK 一致。早于
+     `CLAUDE_SECURESTORAGE_CONFIG_DIR` 的 CLI 会回退到这份副本。
   4. 当存储实现了 `listSubkeys` 时，物化子 agent 的会话记录与 `.meta.json` 附属文件。
-  5. 以 `CLAUDE_CONFIG_DIR=<temp dir>` 派生 CLI。
+  5. 以 `CLAUDE_CONFIG_DIR=<temp dir>` 派生 CLI（由 `applyMaterializedOptions` 完成，它还会设置 `resume` 并清除
+     `continueConversation`）。自 0.2.9 起，它还会设置 `CLAUDE_SECURESTORAGE_CONFIG_DIR`，使 CLI 在调用方的配置目录
+     而不是临时目录下，于操作系统凭据存储中查找登录信息。优先级：`options.env` 中的 `CLAUDE_SECURESTORAGE_CONFIG_DIR`
+     保持不变；否则使用 `options.env` 中的 `CLAUDE_CONFIG_DIR`（其值为 null 时为 `""`）；否则让继承来的
+     `CLAUDE_SECURESTORAGE_CONFIG_DIR` 透传；否则使用继承来的 `CLAUDE_CONFIG_DIR`，未设置时为 `""`（默认条目）。
+     `options.env` 中的变量优先于继承来的变量，因此继承来的值无法选中另一个账户的登录。
   6. 断开连接时清理，遇到 Windows 杀软/索引器的临时锁定会重试。
 
 **设计模式**：物化视图 + 重试清理
@@ -510,12 +540,15 @@ User Code
     │               │
     │               ├─► Blocks until message available
     │               ├─► Returns messages until ResultMessage
+    │               │     (waitForBackgroundAgents: until the CLI reports idle)
     │               └─► Auto-closes iterator
     │
     └─► client.close()
             │
-            ├─► Close QueryHandler
+            ├─► Close QueryHandler (a receive loop still running ends, no error)
             ├─► Close Transport
+            │       ├─► stdin EOF, wait up to 5 s for the CLI to exit
+            │       └─► still running: log one WARNING, SIGTERM, then SIGKILL
             └─► Cleanup resources
 ```
 
@@ -588,11 +621,13 @@ CLI 可以放弃它发出的某个控制请求（例如在某一轮被中断时�
 
 当注册了钩子、SDK MCP 服务器或 `canUseTool` 权限回调时，只要 CLI 仍可能发起回调，控制协议就需要保持 stdin 打开，因此 `QueryHandler.streamInput()` 会等到**运行结束**之后才调用 `transport.endInput()`。这三者的服务方式相同 —— CLI 写出一个 `control_request` 并阻塞，直到 SDK 把匹配的 `control_response` 写入 stdin —— 因此三者都算作双向需求（`hasBidirectionalNeeds()`）。三者都没有时，提示词一写完 stdin 就会关闭。过早关闭并非无害，而且也不能简单地把关闭推迟到 `close()`：处于 stream-json 模式的 CLI **只**在 stdin EOF 时退出，那样会让一次性的 `query()` 永远挂住。
 
+**不写出任何提示词的流**（自 0.2.9 起）。恢复一个工具调用被钩子延迟的会话时不会发送提示词：CLI 会自行重新运行被延迟的调用，而这次重新运行需要应用的钩子、`canUseTool` 和 SDK MCP 服务器。因此，当 `streamInput()` 结束时什么都没写出，它只在 CLI 报告有一次运行正在进行时（`cliHasRunUnderWay()`）才等待：最新的 `session_state_changed` 状态为 `running` 或 `requires_action`，或者在读到任何此类帧之前，`initialize` 响应带有 `resumes_deferred_tool: true`、或其 `session_state` 为上述状态之一。此时它会设置 `waitsWithoutPrompt`，让**任何** `idle` 都能结束运行，因为不会有针对我们某个提示词的结果到来。没有报告正在进行的运行时，stdin 会像以前一样立即关闭。Python 还会自动添加 `--await-initialize`，但只针对它所捆绑的 CLI；Java SDK 不附带任何 CLI，也从不添加它，因此使用 Claude Code 2.1.261 或更高版本的调用方需通过 `extraArgs` 以 null 取值传入 `"await-initialize"`。
+
 微妙之处在于：**一个 `result` 帧结束的是一轮，而不是整个运行**。后台子 agent 会在它之后继续运行，完成时又会唤醒父级进行一次后续轮次。那一轮中的钩子、权限与 SDK MCP 请求同样需要 stdin。过早关闭会让这些请求以 `"Stream closed"` 失败，而且 —— 更隐蔽地 —— 会跳过 `PreToolUse` 钩子，于是内置工具在没有任何回调的情况下执行，拒绝型的门控钩子也就不再门控。
 
 `QueryHandler` 依据两个来源判断运行何时结束。
 
-**1. CLI 的会话状态（主要来源）。** 传输层会在 CLI 进程上设置 `CLAUDE_CODE_SDK_READS_SESSION_STATE=1`（除非调用方的 `options.env` 或继承的环境中已经出现该变量，不区分大小写）。支持它的 CLI 会发送标记为 `sdk_host_only: true` 的 `system` / `session_state_changed` 帧：当有后台 agent 仍然存活、或其完成仍欠着一轮时，状态保持 `running`；在等待宿主时为 `requires_action`；不再欠任何轮次时报告 `idle`。读取器会跟踪最新状态，并在帧到达消费者之前**丢弃标记为 `sdk_host_only` 的帧**。未标记的帧（因调用方通过 `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS` 选择接收而发送）会以同样的方式驱动运行结束，并被透传给消费者。
+**1. CLI 的会话状态（主要来源）。** 传输层会在 CLI 进程上设置 `CLAUDE_CODE_SDK_READS_SESSION_STATE=1`（除非调用方的 `options.env` 或继承的环境中已经出现该变量，不区分大小写）。支持它的 CLI 会发送标记为 `sdk_host_only: true` 的 `system` / `session_state_changed` 帧：当有后台 agent 仍然存活、或其完成仍欠着一轮时，状态保持 `running`；在等待宿主时为 `requires_action`；不再欠任何轮次时报告 `idle`。读取器会跟踪最新状态，并在帧到达消费者之前**丢弃标记为 `sdk_host_only` 的帧**；但在 `readUntilIdle`（`waitForBackgroundAgents`）下例外，此时这些帧会留在队列中供 `receiveResponse()` 使用，只有 `receiveMessages()` 会跳过它们。未标记的帧（因调用方通过 `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS` 选择接收而发送）会以同样的方式驱动运行结束，并被透传给消费者。
 
 **2. 任务台账（后备来源，也是一道保护）。** `QueryHandler` 维护了一份进行中任务的台账，由 `system` 任务生命周期帧填充：
 
@@ -614,7 +649,8 @@ result frame
 
 session_state_changed
     ├─ "idle" after a result  ─►  end the run, unless the ledger is non-empty
-    ├─ "idle" before a result ─►  nothing (the prompt's run has not produced a result yet)
+    ├─ "idle" before a result ─►  nothing (the prompt's run has not produced a result yet),
+    │                             unless streamInput wrote no prompt (waitsWithoutPrompt): end the run
     ├─ "requires_action"      ─►  reopen the run if it had ended; stop the ceiling
     └─ "running" (or other)   ─►  reopen the run if it had ended; restart the ceiling if past a result
 ```
@@ -644,6 +680,29 @@ session_state_changed
 想保护的那个 agent；而依据它来扩大，则可能引入一个后续任何帧都不会清除的 id。
 
 已知限制：对于不报告会话状态的 CLI，多消息提示词迭代器中较早一条提示词的 result 仍会结束运行，即使较晚的提示词已经在 CLI 端排队，因此那个较晚轮次中的控制请求可能会发现 stdin 已关闭。单消息提示词和字符串提示词这两种常见的一次性形态完全不受影响。
+
+### 读取到空闲为止（`waitForBackgroundAgents`）
+
+上文的运行结束机制决定的是 *stdin* 何时关闭。`ClaudeSDKClient` 从不在提示词之间关闭 stdin，因此对客户端而言问题有所不同：`receiveResponse()` 应该在哪里停止。默认情况下它会在第一个 `ResultMessage` 处停止，这会把后台子 agent 的后续轮次留给下一次读取，或者让它因 `disconnect()` 而丢失。自 0.2.9 起，`waitForBackgroundAgents(true)` 会把这个停止点移到 CLI 报告 `idle` 的地方。
+
+`ClaudeSDKClient.connect()` 会把该选项作为 `readUntilIdle` 传给 `QueryHandler`；`ClaudeSDK.query()` 总是传入 `false`。开启后：
+
+- **帧。** 读取器会把 `sdk_host_only` 的 `session_state_changed` 帧保留在队列中。`receiveMessages()` 的迭代器会跳过它们（`isHostOnlyFrame`），因此它们永远不会到达应用；`receiveResponse()` 会消费它们但不产出。
+- **消费者侧的状态。** `receiveFrame(deadline, stop)` 从队列中取出下一个原始帧。它在一个 `messageArrived` 条件上等待，而不是使用阻塞式的 take，因此截止时间或停止检查永远不会取走一个随后无法返回的帧。每交出一个帧，它都会更新 `consumedSessionState`，即*消费者*取到的最后一个帧所对应的状态，而不是读取器的位置（读取器会领先）。处理器关闭后它会返回 `null`，这就是在循环内调用 `disconnect()` 能无错误地结束响应的方式。
+- **提示词记账。** `trackPrompt()` 为每条用户消息赋予一个 `uuid` 并把它加入 `pendingPrompts`。一个结果会移除它在 `user_message_uuids`（或 `user_message_uuid`）中指明的提示词。对于结果中不指明提示词的 CLI，由应用自己的提示词启动的每个结果（没有 `origin`，或 origin kind 为 `human`）会应答最早的那个提示词，而自上一次应答以来没有写出新提示词时到来的 `idle` 会把它们全部清除。报告某个提示词 `completed`、`cancelled` 或 `discarded` 的 `command_lifecycle` 帧，会把它标记为在下一个结果或 `idle` 时丢弃，这样被 CLI 丢弃的提示词（例如被 `UserPromptSubmit` 钩子拦截）就不会让之后的每次响应都在其第一个结果处结束。
+
+`ClaudeSDKClient.UntilIdleIterator` 驱动这一等待。它在以下情况结束：
+
+- 在第一个结果处，如果 CLI 根本不报告会话状态；
+- 在应答了本次调用某个提示词的结果处，如果另有提示词尚未应答或已排队（`queued_turn_count > 0`）；那个提示词属于下一次调用；
+- 在 CLI 空闲后，于轮次之间读到的某个结果或 `idle` 处。其他帧永远不会结束它，即使状态读作 `idle`；
+- 在某个 `idle` 之后 5 秒（`idleResultGrace`），如果本次调用自己的提示词到那时还没有开始一个轮次，或者某个 `idle` 在轮次内部到来而其结果没有随后到达（某些 CLI 版本会在结果之前发送 `idle`）；
+- 在 `interrupt()` 之后，于没有未完成提示词的 `idle` 处，即使没有读到任何结果；
+- 在发送了后一个提示词时，前提是本次调用已经读到它自己的回答；
+- 在流结束时，或客户端断开连接时；
+- 当 `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`（`QueryHandler.runEndCeiling`，取值和默认值都与运行结束上限相同）在两个轮次之间耗尽时。计时在每个结果、每个 `running` 以及最后一个受跟踪的后台 agent 完成时重新开始。在一个轮次进行期间（`system`/`init` 帧，或主线程的 `assistant` 或 `stream_event` 帧会开启一个轮次）、状态为 `requires_action` 时，以及任务台账中有后台 agent 或 workflow 正在运行时，计时都处于关闭状态。
+
+每一步都在请求下一条消息时才运行，就像 Python 生成器那样，因此循环体对某条消息所做的事情（发送另一个提示词、调用 `interrupt()`）会在迭代器判断该消息是否结束了响应之前就被看到，并且循环体花费的时间不计入截止时间。后台 shell 不在台账中，Claude Code 也不会因为它们而报告自己忙碌，因此不会等待它们。
 
 ## 并发模型
 
@@ -713,8 +772,21 @@ ClaudeAgentOptions
     ├── SystemPromptPreset (record)
     ├── SdkBeta (enum)
     ├── SettingSource (enum)
-    ├── SandboxSettings (record)
-    │       └── ignoreViolations: SandboxIgnoreViolations (command pattern → substrings)
+    ├── SandboxSettings (record, builder())
+    │       ├── network: SandboxNetworkConfig (record, builder())
+    │       │       └── tlsTerminate: SandboxTlsTerminateConfig (record)      - since 0.2.9
+    │       ├── ignoreViolations: SandboxIgnoreViolations (command pattern → substrings)
+    │       ├── filesystem: SandboxFilesystemConfig (record)                  - since 0.2.9
+    │       ├── credentials: SandboxCredentialsConfig (record)                - since 0.2.9
+    │       │       ├── files: List<SandboxCredentialFileEntry> (record)
+    │       │       ├── envVars: List<SandboxCredentialEnvVarEntry> (record)
+    │       │       │       (both: mode SandboxCredentialMode {DENY, MASK},
+    │       │       │        onExtractNoMatch SandboxExtractNoMatch {WARN, DENY, ERROR},
+    │       │       │        decode SandboxCredentialDecode {JWT})
+    │       │       ├── awsPairs: List<SandboxAwsPair> (record)
+    │       │       └── sigv4: SandboxSigv4Config (record)
+    │       │               (streaming / presigned / sigv4a: SandboxSigv4Handling {DENY, PASSTHROUGH})
+    │       └── ripgrep: SandboxRipgrepConfig (record)                        - since 0.2.9
     ├── ThinkingConfig (sealed interface)
     │       ├── ThinkingConfigAdaptive (record)
     │       ├── ThinkingConfigEnabled (record)
@@ -735,7 +807,11 @@ ClaudeAgentOptions
 PermissionResult (sealed interface)
     ├── PermissionResultAllow (record)
     └── PermissionResultDeny (record)
-            └── reason: String
+            ├── message: String   (blank → "Permission to use <tool> has been denied." on the wire, since 0.2.9)
+            └── interrupt: boolean
+
+ToolPermissionContext (record)       - canUseTool's third argument
+    └── autoModeUnchecked: boolean   (since 0.2.9; see askWhenAutoModeCannotCheck)
 ```
 
 ### 钩子类型

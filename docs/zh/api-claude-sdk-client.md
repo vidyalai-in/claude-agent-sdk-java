@@ -77,6 +77,15 @@ public void close()
 标志已设置时调用。CLI 仍会收到 stdin EOF 并获得退出的宽限期，中断标志也会被保留。正在发起调用的
 那个回调所服务的请求不会得到应答。
 
+使用内置传输时，Claude Code 在 stdin 关闭后有 5 秒时间退出。如果超过这个时间它仍在运行（仍在写回复，
+或者正忙于某个后台子 agent 或 shell 命令），SDK 会将其停止，这些工作随之丢失，并通过 `java.util.logging`
+记录一条指明进程 id 的 `WARNING`（自 0.2.9 起）。要让后台子 agent 先完成，请设置
+[`waitForBackgroundAgents(true)`](#等待后台子-agent)，并在断开连接前把 `receiveResponse()` 读到结束。
+
+仍在读取的 `receiveResponse()` 或 `receiveMessages()` 循环（无论在本线程还是其他线程上）会无错误地结束，
+因此无论是否启用 `waitForBackgroundAgents`，在循环体内调用 `disconnect()` 都是安全的。循环尚未读取的消息
+会被丢弃，其中也包括 CLI 发来的尚未读取的错误。
+
 ## 发送消息
 
 ### sendMessage(String prompt)
@@ -182,6 +191,50 @@ public Iterable<Message> receiveResponse()
 
 **抛出**：与 `receiveMessages()` 相同，如果等待中的线程被中断，抛出由 `InterruptedException`
 引起的 `ClaudeSDKException`，并恢复中断标志
+
+不启用 `waitForBackgroundAgents` 时，最后一条消息总是 `ResultMessage`。`disconnect()`（在循环体内或在另一个
+线程上调用）会提前且无错误地结束本次响应，可能在任何 `ResultMessage` 到来之前。
+
+#### 等待后台子 agent
+
+自 0.2.9 起，启用 `ClaudeAgentOptions.builder().waitForBackgroundAgents(true)` 后，只要 Claude Code 报告自己
+仍在忙碌（例如它在后台启动的某个子 agent 正在运行），`receiveResponse()` 就会越过 `ResultMessage` 继续读取。
+Claude 在这些工作完成时运行的轮次同样会被产出，包括其中的 `ResultMessage`，直到 Claude Code 报告自己处于
+空闲状态。此时一次响应可能包含多个 `ResultMessage` 对象，也可能以其他类型的消息结束；如果在两个轮次之间
+调用了 `interrupt()`，则可能一个也没有。
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+        .waitForBackgroundAgents(true)
+        .build();
+
+try (ClaudeSDKClient client = new ClaudeSDKClient(options)) {
+    client.connect();
+    client.query("Start a background agent to survey the repo, then summarize.");
+    for (Message msg : client.receiveResponse()) {
+        if (msg instanceof ResultMessage result) {
+            System.out.println("Turn done: " + result.result());
+        }
+    }
+}   // the background agent's follow-up turn was read before close()
+```
+
+等待在以下情况结束：
+
+- 在某个结果之后，Claude Code 报告空闲时；
+- 在你的提示词的回答到达之后，你又发送了另一个提示词时（该提示词的轮次由下一次调用读取）；
+- 在流结束时，或客户端断开连接时；
+- 在两个轮次之间经过 `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` 且没有新轮次开始时。该值以毫秒为单位，先从选项的
+  `env` 读取，再从进程环境读取；默认为 10 分钟，`0` 表示不限制。只要 SDK 看到其启动的某个后台子 agent 或
+  workflow 仍在运行，就完全没有时间限制；而在 Claude 等待你的 `canUseTool` 回调期间（会话状态
+  `requires_action`），计时会暂停。
+
+它不会等待后台 shell 命令（带 `run_in_background` 的 `Bash`）：Claude Code 不会因为这类命令而认为自己处于
+忙碌状态。该选项需要 Claude Code 2.1.284 或更高版本，并且在设置了 `CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0` 或
+`CLAUDE_CODE_SDK_READS_SESSION_STATE=0` 时不起作用；此时 `receiveResponse()` 会像以前一样在第一个结果处停止。
+为了把结果与提示词对应起来，客户端写出的每个提示词都会带上 `uuid`（你在流式消息上设置的非空字符串 `uuid`
+会被保留）。它所依赖的会话状态帧永远不会由 `receiveMessages()` 产出。`ClaudeSDK.query()` 会忽略该选项。参见
+[等待后台子 agent](./feature-interactive-conversations.md#等待后台子-agent)。
 
 ## 控制方法
 

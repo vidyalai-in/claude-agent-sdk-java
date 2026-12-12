@@ -20,10 +20,15 @@ var options = ClaudeAgentOptions.builder()
 
 ```java
 record StreamEvent(
-    String eventType,
-    @Nullable Object delta,
-    @Nullable Object data
-) implements Message
+    String uuid,
+    String sessionId,
+    Map<String, Object> event,                 // the raw Anthropic API stream event
+    @Nullable String parentToolUseId,
+    @Nullable String userMessageUuid,
+    @Nullable List<String> userMessageUuids
+) implements Message {
+    String eventType();  // event.get("type"), e.g. "content_block_delta"
+}
 ```
 
 ## 事件类型
@@ -37,6 +42,18 @@ record StreamEvent(
 - `"message_start"` —— 消息开始生成
 - `"message_delta"` —— 消息元数据更新
 - `"message_stop"` —— 消息生成完成
+
+### 流式思考
+
+思考内容以 `content_block_delta` 事件的形式到达，其 `delta` 的类型为 `thinking_delta`。自 CLI 2.1.287 起，除非你明确请求，否则思考文本会被省略：`thinking_delta` 事件仍然会到达，但文本为空。请通过 `thinking` 选项请求摘要形式的思考。当前的模型采用自适应思考，而固定预算（`ThinkingConfigEnabled`）可能根本不产生任何思考，因此 `IncludePartialMessagesExample` 使用自适应思考（自 0.2.9 起），并让模型自行决定是否思考：
+
+```java
+var options = ClaudeAgentOptions.builder()
+    .includePartialMessages(true)
+    .model("claude-sonnet-5-5")
+    .thinking(new ThinkingConfigAdaptive(ThinkingDisplay.SUMMARIZED))
+    .build();
+```
 
 ## 处理流事件
 
@@ -79,7 +96,7 @@ public class StreamingExample {
     public static void main(String[] args) {
         var options = ClaudeAgentOptions.builder()
             .includePartialMessages(true)
-            .model("claude-sonnet-4-5")
+            .model("claude-sonnet-5-5")
             .build();
 
         try (var client = ClaudeSDK.createClient(options)) {
@@ -106,7 +123,7 @@ public class StreamingExample {
                     
                     case ResultMessage result -> {
                         System.out.println("\n\nComplete!");
-                        System.out.println("Tokens: " + result.usageOutput());
+                        System.out.println("Usage: " + result.usage());
                         return;  // Done
                     }
                     
@@ -170,3 +187,4 @@ while (messages.hasNext()) {
 - [配置选项](./feature-configuration-options.md#高级功能) —— includePartialMessages
 - [消息类型](./feature-message-types.md#streamevent) —— StreamEvent 详情
 - [流式事件示例](../../examples/src/main/java/examples/StreamingEvents.java)
+- [部分消息示例](../../examples/src/main/java/examples/IncludePartialMessagesExample.java) —— 带摘要形式自适应思考的部分消息

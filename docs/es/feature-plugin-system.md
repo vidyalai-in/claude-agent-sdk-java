@@ -21,8 +21,8 @@ public record SdkPluginConfig(String type, String path) {
 }
 ```
 
-Solo se admite el tipo `"local"`. Por cada plugin `local`, el transporte añade `--plugin-dir <path>` al
-comando del CLI. Desde la 0.2.6, una configuración con cualquier otro `type` hace que `connect()`
+Solo se admite el tipo `"local"`. Por cada plugin `local`, el transporte añade `--plugin-dir=<path>` al
+comando del CLI (un único argumento desde la 0.2.9; una ruta null lanza `CLIConnectionException`). Desde la 0.2.6, una configuración con cualquier otro `type` hace que `connect()`
 lance `IllegalArgumentException` (`Unsupported plugin type: …`), igual que el SDK de Python lanza
 `ValueError`; antes se omitía con un aviso. Construye las configuraciones con `local(...)`.
 

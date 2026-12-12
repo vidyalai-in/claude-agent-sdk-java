@@ -449,6 +449,39 @@ for (Message msg : ClaudeSDK.query(prompt, options)) {
 `DeferredToolUse`는 `id`, `name`, `input`을 담고 있습니다. `ResultMessage`의 전체 형태는
 [메시지 타입](./feature-message-types.md#resultmessage)을 참고하세요.
 
+### 지연된 호출 재개하기
+
+지연된 호출을 계속 진행하려면 세션을 재개하세요. 재개하면 Claude Code는 새 프롬프트 없이 지연된 도구 호출을
+다시 실행하고, 그 재실행은 제어 프로토콜을 통해 `PreToolUse` 훅, `canUseTool`, SDK MCP 서버에 다시 묻습니다.
+따라서 그것이 실행되는 동안 stdin이 열려 있어야 합니다.
+
+0.2.9부터 SDK는 stdin을 열어 둡니다. 프롬프트 스트림이 프롬프트를 하나도 쓰지 않고 끝났는데 CLI가 진행 중인
+실행을 보고하면, 그 실행이 끝날 때까지(CLI가 `idle`을 보고할 때까지) stdin이 열려 있습니다. CLI의 최신
+`session_state_changed` 메시지가 `running`이나 `requires_action`이라고 하거나, 그런 메시지가 하나도 도착하기
+전이라면 `initialize` 응답에 `resumes_deferred_tool: true`가 있거나 `session_state`가 그 상태 중 하나일 때
+CLI에 진행 중인 실행이 있는 것으로 봅니다. 프롬프트도 없고 보고된 실행도 없으면 이전처럼 stdin을 즉시
+닫습니다.
+
+Claude Code 2.1.261 이상은 `--await-initialize`도 받는데, 이 플래그가 있으면 CLI는 stdin의 첫 줄로 SDK의
+`initialize` 요청을 기대합니다. Python SDK는 이 플래그를 직접 추가하지만 자신이 번들한 CLI에 대해서만
+그렇게 합니다. Java SDK는 CLI를 번들하지 않으며 이 플래그를 추가하지 않으므로, `extraArgs`를 통해 값 없는
+플래그로 전달하세요:
+
+```java
+Map<String, String> extraArgs = new HashMap<>();
+extraArgs.put("await-initialize", null);   // bare flag; Map.of cannot hold a null
+
+ClaudeAgentOptions resumeOptions = options.toBuilder()
+    .resume(sessionId)                     // the session whose call was deferred
+    .extraArgs(extraArgs)
+    .build();
+
+// No prompt: the CLI reruns the deferred call, and the hooks above decide again.
+for (Message msg : ClaudeSDK.query(Collections.emptyIterator(), resumeOptions)) {
+    // ...
+}
+```
+
 ## 스트림의 훅 수명 주기 이벤트
 
 `ClaudeAgentOptions`에 `includeHookEvents(true)`를 설정하면 훅 수명 주기 이벤트를

@@ -52,7 +52,9 @@ public class CLIConnectionException extends ClaudeSDKException {
 - Um mapa `mcpServers` ou um JSON schema de `outputFormat` que não pode ser serializado (`"Failed to serialize ..."`); antes da 0.2.6, a flag era descartada com um aviso
 - Tempo limite de conexão
 - Problemas de rede (transporte remoto)
-- `settings` que não podem ser carregadas para a mesclagem com `sandbox` (`"Failed to load settings: ..."`): um arquivo ausente ou ilegível, JSON inválido ou um JSON que não é um objeto. Veja [settings()](./feature-configuration-options.md#settings)
+- `settings` que não podem ser carregadas para a mesclagem com `sandbox` (`"Failed to load settings: ..."`): um arquivo ausente ou ilegível, JSON inválido ou um JSON que não é um objeto. Desde a 0.2.9, o último caso nomeia o arquivo (`"Failed to load settings: <path> must contain a JSON object, got <type>"`), e um valor que não é legível nem JSON válido, mas contém `{`, gera `"Failed to load settings: not valid JSON and not a readable file (...)"`, sem citá-lo. O mesmo vale para uma entrada `"settings"` de `extraArgs` usada no lugar de `settings` quando há um sandbox definido. Veja [settings()](./feature-configuration-options.md#settings)
+- Uma opção `sandbox` que não pode ser serializada (`"Failed to serialize sandbox settings: ..."`, desde a 0.2.9)
+- Um valor de opção que chega à sua flag do CLI como null (desde a 0.2.9): `"The value for --system-prompt is null. Set it to a string or path, or remove the option."`. Lançada por `connect()` antes de qualquer processo ser iniciado, para um `SystemPromptCustom` com `prompt` nulo, um `SystemPromptFile` com `path` nulo (`--system-prompt-file`) ou um `SdkPluginConfig` local com caminho nulo (`--plugin-dir`). Veja [Camada de transporte → Valores de opção como `--flag=value`](./feature-transport-layer.md#valores-de-opção-como---flagvalue-029)
 - Um matcher `HookOnFailure.BLOCK` em um CLI que não informa `hook_on_failure_supported`, ou que informa `hooks_applied: false`. Veja [Hooks → Política de falha](./feature-hooks.md#política-de-falha-onfailure)
 
 ## CLINotFoundException

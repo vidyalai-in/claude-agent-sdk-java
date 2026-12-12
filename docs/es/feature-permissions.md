@@ -152,9 +152,15 @@ record ToolPermissionContext(
     @Nullable String decisionReason,         // why this prompt was triggered (e.g. PreToolUse hook's permissionDecisionReason)
     @Nullable String title,                  // full prompt sentence ("Claude wants to read foo.txt") — use as primary prompt text
     @Nullable String displayName,            // short noun phrase ("Read file") for buttons / compact UI
-    @Nullable String description             // human-readable subtitle for the permission UI
+    @Nullable String description,            // human-readable subtitle for the permission UI
+    boolean autoModeUnchecked                // auto mode's safety check did not run for this call (since 0.2.9)
 )
 ```
+
+`autoModeUnchecked` es true solo cuando la petición de permiso lleva un `true` JSON en
+`auto_mode_unchecked`. Cualquier otro valor, incluida una cadena `"true"`, se lee como false, de modo
+que el indicador solo se activa cuando el CLI lo dijo de verdad. Consulta
+[Llamadas del modo automático que no se pueden comprobar](#llamadas-del-modo-automático-que-no-se-pueden-comprobar).
 
 `suggestions` se lee de forma tolerante: una sugerencia cuyo tipo, destino, comportamiento o modo no
 conoce esta versión del SDK se omite (se registra en `FINE`) en lugar de hacer fallar la petición, y
@@ -173,6 +179,7 @@ campos enriquecidos:
 - `new ToolPermissionContext(suggestions)`: solo suggestions
 - `new ToolPermissionContext(signal, suggestions)`: signal + suggestions
 - `new ToolPermissionContext(signal, suggestions, toolUseId, agentId)`: la forma de 4 argumentos anterior al enriquecimiento
+- `new ToolPermissionContext(signal, suggestions, toolUseId, agentId, blockedPath, decisionReason, title, displayName, description)`: la forma de 9 argumentos anterior a `autoModeUnchecked`, al que asigna false
 
 ```java
 .canUseTool((toolName, input, context) -> {
@@ -189,6 +196,48 @@ campos enriquecidos:
            : new PermissionResultDeny("user declined"));
 })
 ```
+
+## Llamadas del modo automático que no se pueden comprobar
+
+*Desde la 0.2.9.* Con `PermissionMode.AUTO`, una comprobación de seguridad decide algunas llamadas a
+herramientas. Cuando esa comprobación no está disponible, por ejemplo detrás de un gateway que la
+descarta, Claude Code rechaza las llamadas que la necesitan. Con `askWhenAutoModeCannotCheck(true)`,
+las envía en su lugar a tu callback `canUseTool`, con `context.autoModeUnchecked()` activado:
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+        .permissionMode(PermissionMode.AUTO)
+        .askWhenAutoModeCannotCheck(true)
+        .canUseTool((toolName, input, context) -> {
+            String prompt = (context.title() != null) ? context.title() : ("Allow " + toolName + "?");
+            if (context.autoModeUnchecked()) {
+                // decisionReason holds the sentence to show; it can be the
+                // tool's own reason for asking, so say that nothing checked it.
+                prompt += "\nAuto mode could not check this call.";
+                if (context.decisionReason() != null) {
+                    prompt += "\n" + context.decisionReason();
+                }
+            }
+            boolean ok = askUser(prompt);
+            return CompletableFuture.completedFuture(
+                    ok ? new PermissionResultAllow()
+                       : new PermissionResultDeny("user declined"));
+        })
+        .build();
+```
+
+- Actívalo solo si una persona responde a `canUseTool`. Un callback que lo permite todo ejecutaría esas
+  llamadas sin ninguna comprobación.
+- Una autorización cubre esa única llamada: el CLI descarta cualquier `updatedPermissions` devuelto con
+  ella.
+- Las llamadas siguen rechazadas cuando la comprobación falla o agota su tiempo, y bajo las reglas de
+  denegación del modo automático.
+- No tiene efecto sin `canUseTool`.
+- La opción se envía en la petición de control `initialize`, y solo cuando es true. Necesita Claude
+  Code 2.1.339 o posterior; las versiones anteriores la ignoran y siguen rechazando las llamadas.
+
+Equivale a `askWhenAutoModeCannotCheck` del SDK de TypeScript y a `ask_when_auto_mode_cannot_check`
+del SDK de Python.
 
 ## PermissionDecision (en hooks PreToolUse)
 
@@ -211,6 +260,14 @@ new PermissionResultAllow()
 // Deny with reason
 new PermissionResultDeny("Reason for denial")
 ```
+
+Claude Code puede poner el mensaje de una denegación en un resultado de herramienta de error, y la
+Messages API rechaza un resultado de herramienta con contenido vacío. Por eso, desde la 0.2.9, una
+denegación cuyo mensaje está en blanco (null, vacío o solo espacios, incluidos separadores de espacio
+Unicode como el espacio de no separación) se envía como `Permission to use <tool> has been denied.`,
+con el nombre de la herramienta rellenado. Esto cubre el `new PermissionResultDeny()` sin argumentos.
+El record en sí no cambia: `message()` y `toMap(...)` siguen devolviendo el valor en blanco; la frase
+solo se inserta cuando la respuesta se escribe al CLI.
 
 ### Actualizaciones de permisos
 

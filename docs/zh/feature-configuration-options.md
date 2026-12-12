@@ -158,11 +158,16 @@ ClaudeAgentOptions modified = options.toBuilder()
 
 | 形式 | 发送给 CLI 的方式 |
 |------|--------------------|
-| `String` | `--system-prompt <text>` |
-| `SystemPromptCustom` | `--system-prompt <prompt>`，外加 `initialize` 请求上的 `snapshot` |
-| `SystemPromptPreset` | 设置了 `append` 时为 `--append-system-prompt <append>`；`excludeDynamicSections` 与 `snapshot` 放在 `initialize` 请求上 |
-| `SystemPromptFile` | `--system-prompt-file <path>` |
-| 未设置（`null`） | `--system-prompt ""`（不使用系统提示词） |
+| `String` | `--system-prompt=<text>` |
+| `SystemPromptCustom` | `--system-prompt=<prompt>`，外加 `initialize` 请求上的 `snapshot` |
+| `SystemPromptPreset` | 设置了 `append` 时为 `--append-system-prompt=<append>`；`excludeDynamicSections` 与 `snapshot` 放在 `initialize` 请求上 |
+| `SystemPromptFile` | `--system-prompt-file=<path>` |
+| 未设置（`null`） | `--system-prompt=`（不使用系统提示词） |
+
+自 0.2.9 起，提示词会作为一个参数附加到其标志上，因此以 `-` 开头的提示词不会被读作 CLI 选项（参见[传输层 →
+选项值以 `--flag=value` 形式传递](./feature-transport-layer.md#选项值以---flagvalue-形式传递029)）。
+`prompt` 为 null 的 `SystemPromptCustom`，或 `path` 为 null 的 `SystemPromptFile`，会使 `connect()` 以指明该标志的
+`CLIConnectionException` 失败。
 
 #### 快照（snapshot）
 
@@ -252,6 +257,11 @@ map 在传给 `--mcp-config` 之前会被序列化为 `{"mcpServers": {...}}`；
 .continueConversation(false) // Start fresh (default)
 ```
 
+没有 `sessionStore` 时，它会发送 `--continue`，由 CLI 继续当前工作目录下最近的本地会话。有 `sessionStore` 时，则改由
+存储决定：SDK 会挑选存储中最近修改、且不是支线会话的会话并恢复它。当存储中没有可继续的内容（没有会话，或只有
+支线会话）时，会开始一个新会话。自 0.2.9 起，使用存储时从不发送 `--continue`；此前 CLI 仍会收到它，并继续当前
+cwd 下最新的本地会话记录，而该记录可能属于另一个存储。参见 [sessionStore()](#sessionstore)。
+
 ### resume()
 
 按 ID 恢复特定会话。
@@ -292,7 +302,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 ```
 
 **校验防护**（在启动子进程前就以 `IllegalArgumentException` 拒绝）：
-- `continueConversation + sessionStore` 要求 `store.implementsListSessions()`。
+- `continueConversation + sessionStore` 要求 `store.implementsListSessions()`（除非同时设置了 `resume`）。要继续的会话由存储而不是 CLI 挑选；参见 [continueConversation()](#continueconversation)。
 - `sessionStore + enableFileCheckpointing` 会被拒绝 —— 检查点只支持本地磁盘。
 
 **结果会等待存储，控制调用则不会（自 0.2.7 起）。** 每个 `ResultMessage` 及其后的每条消息都会被暂存，直到存储追加完该轮，因此你永远不会看到存储中尚未保存的结果。在此期间读取线程继续读取，因此像 `interrupt()` 这样的控制调用会立即得到应答，CLI 的 `canUseTool` 和钩子请求也会得到处理。因此，在上一个结果交付之前就开始的一轮（提前发送的流式输入提示、后台代理的后续轮次），其回调可能会在你收到它的 `tool_use` 之前运行；在 `receiveResponse()` 返回后再发送下一个提示则不受影响。`close()` 会等待最后一次刷写。每次等待都以批处理器的刷写超时为上限，默认 181 秒。参见 [Session Store 指南](./feature-session-store.md#刷写模式batched-与-eager)。
@@ -384,7 +394,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 
 **类型**：
 - `ThinkingConfigAdaptive` —— 自适应思考，默认 32,000 token
-- `ThinkingConfigEnabled(int budgetTokens)` —— 固定 token 预算（零或更大；`0` 以 `--max-thinking-tokens 0` 发送）
+- `ThinkingConfigEnabled(int budgetTokens)` —— 固定 token 预算（零或更大；`0` 以 `--max-thinking-tokens=0` 发送）
 - `ThinkingConfigDisabled` —— 不使用思考 token
 
 **注意**：本选项优先于已弃用的 `maxThinkingTokens()`。
@@ -531,6 +541,11 @@ Claude Code CLI 的自定义路径。
 `claude.exe`，且只在绝对路径的 `PATH` 条目中查找，然后是 `~/.local/bin/claude.exe`；参见[传输层 →
 Windows CLI 发现顺序](./feature-transport-layer.md#windowscli-发现顺序0121)。
 
+**包装脚本（自 0.2.9 起的破坏性变更）：** 选项值以单个 `--flag=value` 参数到达 CLI，例如 `--model=claude-sonnet-5`，
+此前则是两个参数。位于 `cliPath` 的包装脚本如果自行解析 `--flag value` 对，就必须同样接受 `--flag=value`；原样透传
+`"$@"` 的包装脚本无需修改。少数标志仍保持两个参数，其中包括 `--settings` 和 `--mcp-config`；参见[传输层 →
+选项值以 `--flag=value` 形式传递](./feature-transport-layer.md#选项值以---flagvalue-形式传递029)。
+
 **Windows**：`.bat`/`.cmd` 路径（npm 的 `claude.cmd` 垫片）会被拒绝 —— 操作系统会通过 `cmd.exe` 运行它，而 `cmd.exe` 会重新解析命令行。请指向 `claude.exe`，或参见下面的 `allowUnsafeWindowsBatchCli()`。
 
 ### allowUnsafeWindowsBatchCli()
@@ -562,9 +577,20 @@ Windows CLI 发现顺序](./feature-transport-layer.md#windowscli-发现顺序01
 .settings("{\"permissions\": {\"allow\": [\"Read\"]}}")
 ```
 
-未设置 `sandbox()` 时，该值会原样传给 `--settings`。同时设置了 `sandbox()` 时，两者会合并为一个 JSON 字符串：以 `{` 开头并以 `}` 结尾的值按 JSON 解析，其他值按文件路径读取。设置了 `cwd()` 时，相对路径会相对于它解析（与 CLI 的解析方式一致），并且会去掉 UTF-8 字节顺序标记（BOM）。这些设置会加载到 CLI 的"标志设置"（flag settings）层，它在用户可控的设置中优先级最高。
+未设置 `sandbox()` 时，该值会原样传给 `--settings`。同时设置了 `sandbox()` 时，两者会合并为一个 JSON 字符串：以 `{` 开头并以 `}` 结尾的值按 JSON 解析，其他值按文件路径读取。设置了 `cwd()` 时，相对路径会相对于它解析（与 CLI 的解析方式一致），并且会去掉 UTF-8 字节顺序标记（BOM）。随后沙箱选项会按键合并进设置的 `sandbox` 块（自 0.2.9 起；此前会替换整个块）：参见[与 settings 合并](#与-settings-合并)。这些设置会加载到 CLI 的"标志设置"（flag settings）层，它在用户可控的设置中优先级最高。
 
-当设置无法合并时，`connect()` 会以 `CLIConnectionException("Failed to load settings: ...")` 失败，而不是只带着沙箱设置启动 CLI —— 那样会悄无声息地丢掉你的权限规则和钩子。这涵盖了以下情况：文件不存在或无法读取、路径是目录、JSON 无效（无论是内联的还是文件中的）、JSON 不是对象，以及对象之后还有多余内容。错误消息会给出 JSON 错误所在的行和列，但从不引用设置文本，因为其中可能包含机密信息。
+与大多数选项不同，`--settings` 及其取值仍保持两个参数，因为 Claude Code 2.0.69 及更早版本会忽略 `--settings=<value>`。以 `-` 开头的路径会以 `./<path>` 发送（自 0.2.9 起），指向同一个文件，这样 CLI 就不会把它读作选项。
+
+设置了 `sandbox()` 且 `settings` 为 null 时，`extraArgs` 中的 `"settings"` 条目会代替它使用，并且永远不会作为第二个 `--settings` 标志发送 —— 那样会替换掉合并后的值（自 0.2.9 起）。参见 [extraArgs()](#extraargs)。
+
+当设置无法合并时，`connect()` 会以 `CLIConnectionException("Failed to load settings: ...")` 失败，而不是只带着沙箱设置启动 CLI —— 那样会悄无声息地丢掉你的权限规则和钩子。这涵盖了以下情况：文件不存在或无法读取、路径是目录、JSON 无效（无论是内联的还是文件中的）、JSON 不是对象，以及对象之后还有多余内容。错误消息会给出 JSON 错误所在的行和列，但从不引用设置文本，因为其中可能包含机密信息：
+
+| 问题 | 消息 |
+|---------|---------|
+| JSON 无效，或对象之后还有多余内容 | `Failed to load settings: not valid JSON (line L, column C)` |
+| 文件无法读取 | `Failed to load settings: cannot read <path> (<exception class>)` |
+| 无法作为文件读取且包含 `{`（很可能是格式错误的内联 JSON） | `Failed to load settings: not valid JSON and not a readable file (<exception class>)` |
+| 文件中的 JSON 不是对象 | `Failed to load settings: <path> must contain a JSON object, got <type>` |
 
 ### addDirs()
 
@@ -628,7 +654,9 @@ Windows CLI 发现顺序](./feature-transport-layer.md#windowscli-发现顺序01
 ))
 ```
 
-键是**不带**前导 `--` 的标志名；传输层会自动加上。值为 `null` 或空白时输出一个不带值的标志。以 `-` 开头的值会以 `--flag=value` 形式发送，以免被解析成另一个独立的标志；其他值则作为两个 token 发送。
+键是**不带**前导 `--` 的标志名；传输层会自动加上。值为 `null` 或空白时输出一个不带值的标志。以 `-` 开头的值会以 `--flag=value` 形式发送，以免被解析成另一个独立的标志；其他值则作为两个 token 发送。这与 SDK 自身的选项不同 —— 自 0.2.9 起，后者全部以 `--flag=value` 形式发送：额外参数可能指定一个 CLI 声明为不带取值的标志，而 CLI 会拒绝这类标志的 `--flag=value` 形式。
+
+设置了 [`sandbox()`](#sandbox) 时，`"settings"` 条目不会作为标志发送（自 0.2.9 起）。Claude Code 只读取最后一个 `--settings` 标志，因此它过去会替换掉合并后的设置与沙箱。当 `settings()` 为 null 时，该条目的取值会代替它与沙箱合并；当 `settings()` 已设置时，该条目会被忽略。
 
 自 0.2.6 起，map 中可以包含 `null` 值（Python SDK 表示不带值标志的写法），标志会按 map 的迭代顺序传递。
 `Map.of` 不能包含 null，也没有确定的顺序，因此只要其中任何一点重要，就请使用 `LinkedHashMap`：
@@ -661,10 +689,35 @@ flags.put("debug", "api");                  // --debug api, always after it
 })
 ```
 
-**签名**：
+**签名**（`ClaudeAgentOptions.CanUseTool`）：
 ```java
-BiFunction<String, Object, ToolPermissionContext, CompletableFuture<PermissionResult>>
+CompletableFuture<PermissionResult> apply(String toolName, Map<String, Object> input,
+        ToolPermissionContext context);
 ```
+
+### askWhenAutoModeCannotCheck()
+
+就 auto 模式无法检查的工具调用询问 `canUseTool`（自 0.2.9 起）。
+
+```java
+.permissionMode(PermissionMode.AUTO)
+.canUseTool(askAPerson)
+.askWhenAutoModeCannotCheck(true)
+```
+
+当 auto 模式的安全检查不可用时（例如位于会丢弃该检查的网关之后），CLI 会拒绝需要该检查的调用。开启此选项后，
+它会改为把这些调用交给 `canUseTool`，并把 `ToolPermissionContext.autoModeUnchecked()` 设为 `true`。请把这样的调用
+展示给人看：`decisionReason()` 中包含要展示的那句话，而由于它可能是工具自己给出的询问理由，还应说明这次调用没有
+经过任何检查。一次允许只覆盖那一次调用，因此 CLI 会丢弃随之返回的任何 `updatedPermissions`。参见[权限 → 无法检查的
+auto 模式调用](./feature-permissions.md#无法检查的-auto-模式调用)。
+
+- 仅当有人实际回答 `canUseTool` 时才开启它：一个放行一切的回调会让这些调用在没有任何检查的情况下运行。
+- 当检查失败或超时时，以及在 auto 模式的拒绝规则下，调用仍会被拒绝。
+- 没有 `canUseTool` 时不起作用。
+- 通过 `initialize` 控制请求发送（没有 CLI 标志），且仅在为 `true` 时发送。需要 Claude Code 2.1.339 或更高版本；
+  较旧的版本会忽略该字段并继续拒绝这些调用。
+
+对应 TypeScript SDK 的 `askWhenAutoModeCannotCheck` 和 Python SDK 的 `ask_when_auto_mode_cannot_check`。
 
 ### stderrCallback()
 
@@ -777,6 +830,35 @@ Claude Code 通常会把提示词文本中的 `@/absolute/path` 展开为该文�
 较旧的 CLI 会忽略它。参见
 [Agents → 观察子 agent 的输出](./feature-agents.md#观察子-agent-的输出)。
 
+### waitForBackgroundAgents()
+
+让 `ClaudeSDKClient.receiveResponse()` 等待后台子 agent（自 0.2.9 起）。
+
+```java
+.waitForBackgroundAgents(true)
+```
+
+默认情况下，`receiveResponse()` 会在第一个 `ResultMessage` 处停止。此时 Claude 在后台启动的某个子 agent 可能
+仍在运行。它完成后，Claude 会自行运行一个轮次来处理其结果，而该轮次的消息会等待下一次读取。如果应用在子 agent
+仍在运行时调用 `disconnect()`，子 agent 会被停止，它的工作也会丢失。
+
+开启此选项后，`receiveResponse()` 会持续产出消息（包括后续轮次的 `ResultMessage` 对象），直到 Claude 报告自己
+处于空闲状态。此时一次响应可能包含多个 `ResultMessage` 对象，也可能以其他消息结束。
+
+- 如果你在自己提示词的回答到达之后又发送了另一个提示词，等待会提前结束。
+- 只要 SDK 看到其启动的某个后台子 agent 或 workflow 仍在运行，就没有时间限制。在两个轮次之间让 Claude 保持忙碌的
+  其他任何情况，都会在经过 `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` 且没有新轮次开始后结束等待：单位为毫秒，先从
+  `env()` 读取，再从进程环境读取，默认 10 分钟，`0` 表示不限制。在 Claude 等待你的 `canUseTool` 回调答复权限请求
+  期间，计时会暂停。
+- 它不会等待后台 shell 命令（带 `run_in_background` 的 `Bash`）：Claude Code 不会因为这类命令而认为自己处于忙碌状态。
+- 需要 Claude Code 2.1.284 或更高版本；如果设置了 `CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0` 或
+  `CLAUDE_CODE_SDK_READS_SESSION_STATE=0`，则不起作用，此时 `receiveResponse()` 会像以前一样在第一个结果处停止。
+- 为了把结果与提示词对应起来，每个提示词都会附带 `uuid` 发送（你在流式消息上设置的非空字符串 `uuid` 会被保留）。
+- `ClaudeSDK.query()` 会忽略它。该选项在会话启动时读取。
+
+对应 Python SDK 的 `wait_for_background_agents`。参见[交互式会话 → 等待后台子
+agent](./feature-interactive-conversations.md#等待后台子-agent)。
+
 ### agents()
 
 定义自定义的 agent 配置。
@@ -841,42 +923,65 @@ Claude Code 通常会把提示词文本中的 `@/absolute/path` 展开为该文�
 
 ### sandbox()
 
-配置 bash 命令的沙箱。
+配置 Claude Code 运行 Bash 命令所用的沙箱。
 
-启用后，命令会在限制文件系统与网络访问的沙箱环境中执行。工具层面的文件系统和网络限制仍通过权限规则配置（文件系统用 `Read`/`Edit`，网络用 `WebFetch`）；下文的 `network` 设置配置的是沙箱自身针对沙箱化 bash 命令的网络隔离。设置沙箱还会改变 `settings()` 的传递方式；参见 [settings()](#settings)。
+启用后，Bash 命令会在一个沙箱中运行，沙箱限制它们可以读取、写入和访问的内容；`filesystem`、`network` 和 `credentials`
+组件设定这些限制。它们只作用于沙箱内的命令。Claude Code 自己的工具（例如 `Read`、`Edit` 和 `WebFetch`）则遵循权限规则，
+而 `Read` 和 `Edit` 规则也会补充到沙箱的文件系统列表中。设置沙箱还会改变 `settings()` 的传递方式；参见
+[与 settings 合并](#与-settings-合并)。
 
 ```java
 // Minimal: just enable sandboxing.
 .sandbox(new SandboxSettings(true))
 ```
 
-若需要更细粒度的控制，请提供完整的 record：
+每个组件都是可选的：`null` 表示不设置，它也会从 JSON 中省略。组件较多时，`SandboxSettings.builder()` 和
+`SandboxNetworkConfig.builder()`（自 0.2.9 起）比按位置传参的构造函数更易读：
 
 ```java
-SandboxNetworkConfig network = new SandboxNetworkConfig(
-    List.of("api.example.com", "*.npmjs.org"),  // allowedDomains
-    List.of("malicious.example.com"),           // deniedDomains (always blocked)
-    /* allowManagedDomainsOnly */ false,
-    List.of("/tmp/ssh-agent.sock"),             // allowUnixSockets
-    /* allowAllUnixSockets */ false,
-    /* allowLocalBinding */ true,
-    List.of("com.apple.PowerManagement.control"),  // allowMachLookup (macOS only)
-    /* httpProxyPort */ null,
-    /* socksProxyPort */ null);
-
-SandboxSettings sandbox = new SandboxSettings(
-    /* enabled */ true,
-    /* autoAllowBashIfSandboxed */ true,
-    /* excludedCommands */ List.of("git"),
-    /* allowUnsandboxedCommands */ null,
-    network,
-    /* ignoreViolations */ null,
-    /* enableWeakerNestedSandbox */ false);
+SandboxSettings sandbox = SandboxSettings.builder()
+    .enabled(true)
+    .autoAllowBashIfSandboxed(true)
+    .excludedCommands(List.of("git"))
+    .failIfUnavailable(true)
+    .network(SandboxNetworkConfig.builder()
+        .allowedDomains(List.of("api.example.com", "*.npmjs.org"))
+        .deniedDomains(List.of("malicious.example.com"))
+        .allowUnixSockets(List.of("/var/run/docker.sock"))
+        .allowLocalBinding(true)
+        .build())
+    .filesystem(SandboxFilesystemConfig.denyingRead(List.of("~/.ssh")))
+    .credentials(SandboxCredentialsConfig.ofEnvVars(List.of(
+        new SandboxCredentialEnvVarEntry("GITHUB_TOKEN", SandboxCredentialMode.MASK))))
+    .build();
 
 ClaudeAgentOptions options = ClaudeAgentOptions.builder()
     .sandbox(sandbox)
     .build();
 ```
+
+0.2.9 之前按位置传参的构造函数仍然可用，并把新组件留为 `null`：`SandboxSettings` 的 7 参数构造函数（直到
+`enableWeakerNestedSandbox`），以及 `SandboxNetworkConfig` 的 9 参数（直到 `socksProxyPort`）和 5 参数
+`(allowUnixSockets, allowAllUnixSockets, allowLocalBinding, httpProxyPort, socksProxyPort)`
+构造函数。下面所有类型都位于 `in.vidyalai.claude.sdk.types.config` 中，每个 JSON 键都是组件的名称。
+
+#### SandboxSettings
+
+| 组件 | 类型 | 说明 |
+|-----------|------|-------------|
+| `enabled` | `Boolean` | 启用 Bash 沙箱（仅限 macOS 和 Linux）。默认 `false` |
+| `autoAllowBashIfSandboxed` | `Boolean` | 处于沙箱中时自动批准 Bash 命令。默认 `true` |
+| `excludedCommands` | `List<String>` | 在沙箱外运行的命令，例如 `git`、`docker` |
+| `allowUnsandboxedCommands` | `Boolean` | 允许命令通过 `dangerouslyDisableSandbox` 绕过沙箱。为 `false` 时，每条命令都在沙箱中运行（或位于 `excludedCommands` 中）。默认 `true` |
+| `network` | `SandboxNetworkConfig` | 沙箱内命令的网络访问 |
+| `ignoreViolations` | `SandboxIgnoreViolations` | 不予报告的违规（见下文） |
+| `enableWeakerNestedSandbox` | `Boolean` | 面向非特权 Docker 环境的较弱沙箱（仅限 Linux）。会降低安全性。默认 `false` |
+| `failIfUnavailable` | `Boolean` | 当 `enabled` 为 `true` 但沙箱无法启动时，在启动时报错退出。为 `false` 时，命令会改为在沙箱外运行并给出警告。默认 `false`。自 0.2.9 起 |
+| `filesystem` | `SandboxFilesystemConfig` | 沙箱内命令的文件系统访问。自 0.2.9 起 |
+| `credentials` | `SandboxCredentialsConfig` | 要对沙箱内命令隐藏的凭据文件和环境变量。自 0.2.9 起 |
+| `enableWeakerNetworkIsolation` | `Boolean` | 仅限 macOS：允许访问 `trustd` 服务，某些工具需要它来通过自定义代理校验 TLS 证书。会降低安全性。默认 `false`。自 0.2.9 起 |
+| `allowAppleEvents` | `Boolean` | 仅限 macOS：允许沙箱内的命令发送 Apple Events，这会让它们能在沙箱外启动其他应用程序。默认 `false`。自 0.2.9 起 |
+| `ripgrep` | `SandboxRipgrepConfig` | 自定义的 ripgrep 命令。自 0.2.9 起 |
 
 `ignoreViolations` 接受一个 `SandboxIgnoreViolations`：它是从命令模式（`"*"` 表示所有命令）到违规文本子串的映射。
 当命令文本包含该模式、且违规文本包含其中某个字符串时，这条违规就不会被报告。两项检查都是普通的子串匹配，而非 glob；
@@ -892,15 +997,163 @@ SandboxIgnoreViolations.of(Map.of(
 
 0.2.4 之前已弃用的 `(file, network)` 构造器会把两个列表都放在 `"*"` 下。
 
-`SandboxNetworkConfig` 字段：
+#### SandboxNetworkConfig
 
-- `allowedDomains` —— 沙箱进程可以访问的域名。
-- `deniedDomains` —— 始终阻止的覆盖项；拒绝优先于允许。
-- `allowManagedDomainsOnly` —— 在受管设置中为 `true` 时，只尊重受管设置中的 `allowedDomains`。
-- `allowMachLookup` —— 仅限 macOS 的 XPC/Mach 服务名；支持结尾通配符。
-- `allowUnixSockets`、`allowAllUnixSockets`、`allowLocalBinding`、`httpProxyPort`、`socksProxyPort` —— 原有字段。
+| 组件 | 类型 | 说明 |
+|-----------|------|-------------|
+| `allowedDomains` | `List<String>` | 沙箱进程可以访问的域名 |
+| `deniedDomains` | `List<String>` | 始终阻止的域名，即使它们与 `allowedDomains` 匹配 |
+| `allowManagedDomainsOnly` | `Boolean` | 在受管设置中为 `true` 时，只尊重受管设置中的 `allowedDomains` |
+| `allowUnixSockets` | `List<String>` | 沙箱内可访问的 Unix socket 路径（例如 SSH agent） |
+| `allowAllUnixSockets` | `Boolean` | 允许所有 Unix socket（安全性较低） |
+| `allowLocalBinding` | `Boolean` | 允许绑定 localhost 端口（仅限 macOS） |
+| `allowMachLookup` | `List<String>` | 仅限 macOS：允许的 XPC/Mach 服务名；支持结尾通配符 |
+| `httpProxyPort` | `Integer` | HTTP 代理端口，如果你自带代理 |
+| `socksProxyPort` | `Integer` | SOCKS5 代理端口，如果你自带代理 |
+| `strictAllowlist` | `Boolean` | 为 `true` 时，不在 `allowedDomains` 中的主机会被拒绝，而不是弹出询问。仅作用于沙箱内的命令。自 0.2.9 起 |
+| `tlsTerminate` | `SandboxTlsTerminateConfig` | 实验性功能。使用给定的 CA 证书和密钥，让沙箱的代理能够看到 HTTPS 请求体。自 0.2.9 起 |
 
-对于不需要域名白名单或 Mach 查找字段的调用方，保留了向后兼容的 5 参数构造函数 `(allowUnixSockets, allowAllUnixSockets, allowLocalBinding, httpProxyPort, socksProxyPort)` —— 这些字段默认为 `null`。
+`SandboxTlsTerminateConfig(caCertPath, caKeyPath)` 保存 CA 证书及其私钥的路径。`new SandboxTlsTerminateConfig()`
+两者都不设置，此时沙箱会为本次会话生成一个证书。
+
+#### SandboxFilesystemConfig（自 0.2.9 起）
+
+| 组件 | 类型 | 说明 |
+|-----------|------|-------------|
+| `allowWrite` | `List<String>` | 沙箱内命令可以写入的额外路径。会与 `Edit` 允许规则中的路径合并 |
+| `denyWrite` | `List<String>` | 沙箱内命令不能写入的路径。会与 `Edit` 拒绝规则中的路径合并 |
+| `denyRead` | `List<String>` | 沙箱内命令不能读取的路径。会与 `Read` 拒绝规则中的路径合并 |
+| `allowRead` | `List<String>` | `denyRead` 中重新允许读取的路径 |
+| `allowManagedReadPathsOnly` | `Boolean` | 在受管设置中为 `true` 时，只使用受管设置中的 `allowRead` 路径 |
+| `disabled` | `Boolean` | 仅限 macOS 和 Linux：关闭文件系统隔离，同时保留网络隔离。这也会丢弃 `denyRead`、`credentials.files` 中的 deny 条目，以及 Claude Code 因无法遮蔽而改为拒绝的 mask 条目。默认 `false` |
+
+`SandboxFilesystemConfig.denyingRead(paths)` 会创建一个只设置 `denyRead` 的实例。
+
+#### SandboxCredentialsConfig（自 0.2.9 起）
+
+| 组件 | 类型 | 说明 |
+|-----------|------|-------------|
+| `files` | `List<SandboxCredentialFileEntry>` | 要保护的凭据文件或目录 |
+| `envVars` | `List<SandboxCredentialEnvVarEntry>` | 要保护的环境变量 |
+| `allowPlaintextInject` | `Boolean` | 允许通过明文 HTTP 发送真实值。默认 `false` |
+| `awsPairs` | `List<SandboxAwsPair>` | 共同构成一份 AWS 凭据的被遮蔽变量，用于标准 AWS 变量名之外的变量名 |
+| `sigv4` | `SandboxSigv4Config` | 如何处理代理无法重新签名的 AWS 请求 |
+
+`SandboxCredentialsConfig.ofFiles(files)` 和 `ofEnvVars(envVars)` 会创建只设置对应列表的实例。
+
+凭据条目以两种 `SandboxCredentialMode` 之一受到保护：`DENY`（`"deny"`）阻止读取该文件，或清除该变量；`MASK`
+（`"mask"`）向沙箱内的命令展示一个占位符，由代理在请求发出时把它替换为真实值。在 macOS 和 Windows 上，对文件而言
+mask 的效果与 deny 相同。
+
+`SandboxCredentialFileEntry`（`path` 和 `mode` 为必填项；`(path, mode)` 构造函数只设置这两项）：
+
+| 组件 | 类型 | 说明 |
+|-----------|------|-------------|
+| `path` | `String` | 文件或目录的路径。必填 |
+| `mode` | `SandboxCredentialMode` | `DENY` 或 `MASK`。必填 |
+| `extract` | `String` | 正则表达式，其第一个分组标记出每个要遮蔽的值，而不是遮蔽整个文件。仅限 mask |
+| `onExtractNoMatch` | `SandboxExtractNoMatch` | 没有任何匹配时：`WARN`（默认）让文件保持原样可读，`DENY` 阻止读取它，`ERROR` 在沙箱设置阶段停止。仅限 mask |
+| `decode` | `SandboxCredentialDecode` | `JWT` 用于遮蔽 JSON Web Token。仅限 mask |
+| `maskClaims` | `List<String>` | 要遮蔽的 token claim，而不是遮蔽整个 token。需要 `decode`。仅限 mask |
+| `maskDuplicates` | `Boolean` | 同时遮蔽每个值在文件其他位置出现的副本。仅限 mask |
+| `injectHosts` | `List<String>` | 真实值会被发往的主机。仅限 mask |
+
+`SandboxCredentialEnvVarEntry`（`name` 和 `mode` 为必填项；`(name, mode)` 构造函数只设置这两项）：
+
+| 组件 | 类型 | 说明 |
+|-----------|------|-------------|
+| `name` | `String` | 变量名。必填 |
+| `mode` | `SandboxCredentialMode` | `DENY` 清除该变量；`MASK` 展示一个占位符。必填 |
+| `extract` | `String` | 正则表达式，其第一个分组标记出每个要遮蔽的值，而不是遮蔽整个取值。仅限 mask |
+| `onExtractNoMatch` | `SandboxExtractNoMatch` | 没有任何匹配时：`WARN`（默认）让变量保持未遮蔽，`DENY` 清除它，`ERROR` 在沙箱设置阶段停止。与 `decode` 一起使用时只接受 `WARN`。仅限 mask |
+| `decode` | `SandboxCredentialDecode` | `JWT` 用于遮蔽 JSON Web Token。不能与 `extract` 组合使用。仅限 mask |
+| `maskClaims` | `List<String>` | 要遮蔽的 token claim，而不是遮蔽整个 token。需要 `decode`。仅限 mask |
+| `injectHosts` | `List<String>` | 真实值会被发往的主机。仅限 mask |
+
+`SandboxAwsPair(accessKeyIdVar, secretAccessKeyVar, sessionTokenVar)` 指明保存 access key ID 和 secret access key
+的被遮蔽变量（两者均为必填），以及可选的 session token 变量；双参数构造函数不包含 session token。
+
+`SandboxSigv4Config(streaming, presigned, sigv4a)` 按请求类型设置代理如何处理它无法重新签名的 AWS 请求：带逐块签名的
+流式上传、预签名 URL，以及 SigV4A 非对称签名。每一项都是一个 `SandboxSigv4Handling`：`DENY`（`"deny"`，默认）拒绝该
+请求，`PASSTHROUGH`（`"passthrough"`）不重新签名直接转发。
+
+```java
+SandboxCredentialsConfig credentials = new SandboxCredentialsConfig(
+    List.of(new SandboxCredentialFileEntry("~/.aws/credentials", SandboxCredentialMode.DENY)),
+    List.of(new SandboxCredentialEnvVarEntry("GITHUB_TOKEN", SandboxCredentialMode.MASK)),
+    /* allowPlaintextInject */ null,
+    List.of(new SandboxAwsPair("MY_AWS_KEY_ID", "MY_AWS_SECRET")),
+    new SandboxSigv4Config(SandboxSigv4Handling.PASSTHROUGH, null, null));
+```
+
+#### SandboxRipgrepConfig（自 0.2.9 起）
+
+`SandboxRipgrepConfig(command, args)`：要运行的 ripgrep 可执行文件（必填）以及传给它的参数。`new SandboxRipgrepConfig(command)`
+不传任何参数。
+
+#### 枚举
+
+每个枚举的 `getValue()` 返回线上取值（它同时也是 JSON 序列化器），`fromValue(String)` 用于解析取值，遇到未知取值时抛出
+`IllegalArgumentException`。
+
+| 枚举 | 常量（线上取值） |
+|------|------------------------|
+| `SandboxCredentialMode` | `DENY`（`"deny"`）、`MASK`（`"mask"`） |
+| `SandboxExtractNoMatch` | `WARN`（`"warn"`）、`DENY`（`"deny"`）、`ERROR`（`"error"`） |
+| `SandboxCredentialDecode` | `JWT`（`"jwt"`） |
+| `SandboxSigv4Handling` | `DENY`（`"deny"`）、`PASSTHROUGH`（`"passthrough"`） |
+
+为 `null` 的必填组件（凭据条目的 `path`、`name` 或 `mode`，`SandboxAwsPair` 的任一变量，`SandboxRipgrepConfig` 的
+`command`）会在构造 record 时抛出指明该组件的 `NullPointerException`。
+
+#### 与 settings 合并
+
+沙箱以 `--settings` JSON 中的 `sandbox` 键到达 CLI。当 [`settings()`](#settings) 中也有 `sandbox` 块时，该选项会按键
+合并到它之上（自 0.2.9 起；此前该选项会替换整个块，因此只在 `settings` 中设置的键，例如 `filesystem.denyRead` 或
+`credentials`，会被悄无声息地丢掉）：
+
+1. 该选项被转换为 JSON 时会省略所有 `null`，因此你留为 `null` 的组件永远不会覆盖 `settings`。
+2. 该选项设置的键会替换 `settings` 中的值；它省略的键则保留 `settings` 中的值。嵌套对象（`network`、`filesystem`、
+   `credentials`、`ignoreViolations` 等）以同样的方式逐键合并。
+3. 有两个嵌套对象会被整体替换：`ripgrep` 和 `network.tlsTerminate`。它们各自描述一条命令或一对证书与密钥，因此把来自
+   两处的各一半混合起来，会把一方的命令或证书与另一方的参数或密钥配在一起。
+4. 有五个列表会被合并而不是替换：`filesystem.denyRead`、`filesystem.denyWrite`、`network.deniedDomains`、
+   `credentials.files` 和 `credentials.envVars`。先是来自 `settings` 的条目，然后是该选项的条目，重复的字符串会被去掉
+   （凭据对象则全部保留）。该选项设置的其他任何列表，例如 `network.allowedDomains`、`excludedCommands` 或某个
+   `ignoreViolations` 条目的列表，都会替换 `settings` 中的列表，因为合并它们会允许、豁免或隐藏比该选项所选择的更多的内容。
+5. 当 `settings` 中的两类值会抵消该选项时，它们会被丢弃：
+   - `filesystem.disabled: true`：当该选项设置了 `filesystem` 或任何 `credentials.files` 条目、但没有设置
+     `filesystem.disabled` 时。否则 Claude Code 会关闭文件系统隔离及其拒绝规则。
+   - `network.httpProxyPort` 和 `network.socksProxyPort`：各自在该选项设置了 `network.allowedDomains`（即使是空列表）、
+     非空的 `network.deniedDomains` 或 `network.strictAllowlist(true)`，但没有设置该端口时。否则发往 settings 自身代理的
+     流量会绕过这些列表。
+
+`settings` 中不是 JSON 对象的 `sandbox` 值视为空。`settings` 的其他键（`permissions`、`hooks` 等）会原样传递。
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+    .settings("""
+        {"permissions": {"allow": ["Read"]},
+         "sandbox": {"filesystem": {"denyRead": ["~/.aws"], "disabled": true},
+                     "network": {"allowedDomains": ["a.example.com"], "httpProxyPort": 8080}}}
+        """)
+    .sandbox(SandboxSettings.builder()
+        .enabled(true)
+        .network(SandboxNetworkConfig.builder()
+            .allowedDomains(List.of("b.example.com"))
+            .build())
+        .filesystem(SandboxFilesystemConfig.denyingRead(List.of("~/.ssh")))
+        .build())
+    .build();
+
+// --settings {"permissions":{"allow":["Read"]},
+//             "sandbox":{"filesystem":{"denyRead":["~/.aws","~/.ssh"]},
+//                        "network":{"allowedDomains":["b.example.com"]},
+//                        "enabled":true}}
+```
+
+设置了 `sandbox` 且 `settings` 为 null 时，`extraArgs` 中的 `"settings"` 条目会提供要合并的设置（空白取值视为没有），
+并且永远不会作为第二个 `--settings` 标志发送 —— 那样过去会替换掉合并后的值。当 `settings` 已设置时，该条目会被忽略。
 
 ### plugins()
 
@@ -912,7 +1165,7 @@ SandboxIgnoreViolations.of(Map.of(
 ))
 ```
 
-每个 `local` 插件都会变成 `--plugin-dir <path>`。其他任何 `type` 都会使 `connect()` 抛出 `IllegalArgumentException`（自 0.2.6 起；以前会被跳过）。参见[插件系统](./feature-plugin-system.md)。
+每个 `local` 插件都会变成 `--plugin-dir=<path>`；path 为 null 时会使 `connect()` 抛出 `CLIConnectionException`（自 0.2.9 起）。其他任何 `type` 都会使 `connect()` 抛出 `IllegalArgumentException`（自 0.2.6 起；以前会被跳过）。参见[插件系统](./feature-plugin-system.md)。
 
 ### outputFormat()
 
@@ -932,7 +1185,7 @@ SandboxIgnoreViolations.of(Map.of(
 ))
 ```
 
-schema 以 `--json-schema` 发送。无法序列化的 schema 会使 `connect()` 以 `CLIConnectionException` 失败，
+schema 以 `--json-schema=<json>` 发送。无法序列化的 schema 会使 `connect()` 以 `CLIConnectionException` 失败，
 而不是被丢弃。
 
 ### enableFileCheckpointing()

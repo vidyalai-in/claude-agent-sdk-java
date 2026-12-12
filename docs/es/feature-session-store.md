@@ -431,8 +431,10 @@ Cuando `options.sessionStore` se define junto con `options.resume` (o
    [Qué se siembra](#qué-se-siembra).
 4. Materializa desde el store las transcripciones de subagente y los adjuntos `.meta.json` (cuando
    `listSubkeys` está implementado).
-5. Lanza el CLI con `CLAUDE_CONFIG_DIR=<temp dir>` para que reanude desde el disco local como
-   siempre.
+5. Lanza el CLI con `CLAUDE_CONFIG_DIR=<temp dir>` y `--resume=<session id>` para que reanude desde
+   el disco local como siempre, y establece `CLAUDE_SECURESTORAGE_CONFIG_DIR` para que conserve tu
+   inicio de sesión del almacén de credenciales del sistema operativo (consulta
+   [Inicio de sesión del almacén de credenciales](#inicio-de-sesión-del-almacén-de-credenciales)).
 6. Limpia el directorio temporal al desconectar (con reintentos ante bloqueos transitorios del
    antivirus o el indexador de Windows).
 
@@ -447,6 +449,19 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 La opción `loadTimeoutMs` (por defecto 60 000) acota cada llamada individual al store durante la
 materialización; si un adaptador no responde dentro de esa ventana, la consulta falla rápido con un
 error claro en lugar de dejar colgado el iterador.
+
+### Continuar cuando no hay nada que continuar
+
+Con `continueConversation`, el store decide qué sesión se continúa. Cuando no tiene ninguna que
+ofrecer, porque `listSessions()` no devuelve sesiones para el proyecto o todas las que devuelve son
+sidechains o no cargan ninguna entrada, el SDK inicia una sesión nueva (desde la 0.2.9). El CLI nunca
+recibe `--continue` mientras haya un `sessionStore` definido: una sesión que tiene el store se pasa
+como `--resume`, como se describe arriba. Antes de la 0.2.9, el CLI seguía recibiendo `--continue` en
+este caso y continuaba la transcripción local más reciente del cwd, que podía pertenecer a otro store
+o a ningún store.
+
+Un `resume` explícito tiene prioridad sobre `continueConversation`, y un `resume` para el que el store
+no tiene entradas se pasa al CLI sin cambios.
 
 ### Qué se siembra
 
@@ -464,15 +479,19 @@ tus configuraciones. El SDK copia cuatro archivos desde el directorio de configu
 | `cowork_settings.json` | El nombre alternativo de archivo de ajustes que se lee en modo cowork-plugins |
 
 **Llavero de macOS.** En macOS, la configuración por defecto del CLI guarda el inicio de sesión OAuth
-en el Llavero, no en `.credentials.json`, y un `CLAUDE_CONFIG_DIR` redirigido cambia el nombre del
-servicio del Llavero que busca el subproceso. Por eso, cuando no está definida ninguna de
-`CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY` y `CLAUDE_CODE_OAUTH_TOKEN` (en `options.env` o en el entorno
+en el Llavero, no en `.credentials.json`. Desde la 0.2.9 el SDK dirige el subproceso a ese inicio de
+sesión con `CLAUDE_SECURESTORAGE_CONFIG_DIR` (consulta
+[Inicio de sesión del almacén de credenciales](#inicio-de-sesión-del-almacén-de-credenciales)), pero
+los CLI anteriores a esa variable la ignoran: un `CLAUDE_CONFIG_DIR` redirigido cambia el nombre del
+servicio del Llavero que buscan, así que la búsqueda falla y recurren al `.credentials.json`
+temporal. Para ellos, cuando no está definida ninguna de `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY` y `CLAUDE_CODE_OAUTH_TOKEN` (en `options.env` o en el entorno
 del proceso), el SDK lee el inicio de sesión con
 `security find-generic-password -a $USER -w -s "Claude Code-credentials"` (tiempo límite de 5
 segundos), igual que el SDK de Python, y lo escribe en el `.credentials.json` temporal con el token de
 refresco eliminado. Un resultado del Llavero gana a un archivo de credenciales. La búsqueda es
 best-effort: fuera de macOS, o cuando el comando falla, agota el tiempo o no imprime nada, se usa el
-archivo de credenciales como antes.
+archivo de credenciales como antes. La copia se sigue haciendo con los CLI más recientes; simplemente
+allí no es necesaria.
 
 Sembrar `settings.json` importa más de lo que parece: `apiKeyHelper` es un cuarto mecanismo de
 autenticación, junto al archivo de credenciales, el Llavero de macOS y las variables de entorno. Antes
@@ -496,6 +515,27 @@ La siembra es de mejor esfuerzo: un archivo que no se pueda leer por cualquier m
 existe» —un error de permisos, o un directorio o FIFO donde se esperaba un archivo— se registra y se
 omite, en vez de abortar una reanudación que de otro modo habría funcionado. Una copia que falla a
 medias elimina el destino parcial para que el subproceso no interprete mal un archivo truncado.
+
+### Inicio de sesión del almacén de credenciales
+
+El CLI puede guardar su inicio de sesión OAuth en el almacén de credenciales del sistema operativo (en
+macOS, el Llavero) en lugar de en `.credentials.json`. El nombre de esa entrada depende del directorio
+de configuración, así que un `CLAUDE_CONFIG_DIR` redirigido haría que el subproceso buscara una
+entrada para el directorio temporal, que no existe. Por eso, desde la 0.2.9, el SDK también establece
+`CLAUDE_SECURESTORAGE_CONFIG_DIR`, que indica al CLI la entrada del almacén de credenciales de qué
+directorio de configuración debe usar:
+
+1. Un `CLAUDE_SECURESTORAGE_CONFIG_DIR` que pongas en `options.env` se conserva tal cual.
+2. Si no, si `options.env` tiene `CLAUDE_CONFIG_DIR`, se usa ese valor (`""` cuando se asigna a
+   `null`).
+3. Si no, si el entorno del proceso ya tiene `CLAUDE_SECURESTORAGE_CONFIG_DIR`, el SDK no establece
+   nada y el subproceso la hereda.
+4. Si no, se usa el `CLAUDE_CONFIG_DIR` del entorno del proceso, o `""` cuando no está definido. `""`
+   selecciona la entrada por defecto, la que usa el CLI cuando `CLAUDE_CONFIG_DIR` no está definido.
+
+Un valor en `options.env` prevalece sobre uno heredado, así que una variable heredada no puede
+seleccionar el inicio de sesión de otra cuenta. `SessionResume.applyMaterializedOptions` aplica esto,
+junto con `CLAUDE_CONFIG_DIR`.
 
 ### Comprobaciones de validación
 
@@ -713,7 +753,9 @@ Materializa una sesión almacenada en un `CLAUDE_CONFIG_DIR` temporal para que e
 
 - `materializeResumeSession(options)`: punto de entrada principal.
 - `applyMaterializedOptions(options, materialized)`: copia las options con `CLAUDE_CONFIG_DIR`
-  inyectado, `resume` definido y `continueConversation` limpiado.
+  inyectado, `CLAUDE_SECURESTORAGE_CONFIG_DIR` establecido salvo que lo definas tú (consulta
+  [Inicio de sesión del almacén de credenciales](#inicio-de-sesión-del-almacén-de-credenciales)),
+  `resume` definido y `continueConversation` limpiado.
 - `buildMirrorBatcher(store, materialized, env, onError)`: construye el batcher con el `projectsDir`
   correcto (por defecto, modo de volcado `BATCHED`). La sobrecarga de 5 argumentos
   `buildMirrorBatcher(store, materialized, env, onError, flushMode)` pone a cero los umbrales del

@@ -618,6 +618,30 @@ try (var client = ClaudeSDK.createClient()) {
 
 当 CLI 没有报告终止原因时它为 `null` —— 例如较旧的 CLI 版本，或绕过查询循环的结果（比如本地斜杠命令）。
 
+#### 一次响应中的多个结果
+
+每个轮次都以它自己的 `ResultMessage` 结束，默认情况下 `receiveResponse()` 会在第一个之后停止。启用 `ClaudeAgentOptions.waitForBackgroundAgents(true)`（自 0.2.9 起）后，只要 Claude Code 报告自己处于忙碌状态（例如某个后台子 agent 正在运行），`receiveResponse()` 就会继续读取，并产出 Claude 在这些工作完成时运行的轮次，每个轮次都带有自己的 `ResultMessage`，直到 Claude Code 空闲。此时，在 `receiveResponse()` 循环中读取 `result()` 或累加 `totalCostUsd()` 的代码应当预期会有不止一个结果，并且可以用 `origin()`（参见[消息来源](#消息来源)）来区分后台的后续轮次与由你的提示词启动的轮次：
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+        .waitForBackgroundAgents(true)
+        .build();
+
+try (ClaudeSDKClient client = new ClaudeSDKClient(options)) {
+    client.connect("Start a background agent to review the module, then summarize");
+    for (Message msg : client.receiveResponse()) {
+        if (msg instanceof ResultMessage result) {
+            MessageOrigin origin = result.origin();
+            boolean followUp = origin != null
+                    && origin.kind() == MessageOriginKind.TASK_NOTIFICATION;
+            System.out.println((followUp ? "Follow-up: " : "Result: ") + result.result());
+        }
+    }
+}
+```
+
+响应也可能以 `ResultMessage` 之外的消息结束，并且 `disconnect()` 会提前且无错误地结束它。关于等待何时结束，参见[交互式会话](./feature-interactive-conversations.md)。
+
 ### DeferredToolUse
 
 ```java
@@ -874,7 +898,7 @@ while (messages.hasNext()) {
 }
 ```
 
-请用 `receiveMessages()` 读取：`receiveResponse()` 会在第一个结果处停止，而那个结果可能属于某个注入的轮次。每条消息都要使用新的 uuid，因为 CLI 可能会跳过 uuid 已见过的消息。错误结果同样携带 uuid，所以在认定提示词已得到回答之前，请先检查 `isError()` 和 `terminalReason()`。在被中断的轮次上，`userMessageUuids()` 是空列表；在较旧的 CLI 上则为 null。以纯字符串发送的提示词没有 uuid；对于这类提示词，`origin` 为 null 或 `HUMAN` 只能作为尽力而为的判断。`MessageOriginExample` 演示了这一完整往返流程。字段详情：
+请用 `receiveMessages()` 读取：`receiveResponse()` 会在第一个结果处停止，而那个结果可能属于某个注入的轮次（启用 `waitForBackgroundAgents(true)` 时，它会继续读取后面的结果，参见[一次响应中的多个结果](#一次响应中的多个结果)）。每条消息都要使用新的 uuid，因为 CLI 可能会跳过 uuid 已见过的消息。错误结果同样携带 uuid，所以在认定提示词已得到回答之前，请先检查 `isError()` 和 `terminalReason()`。在被中断的轮次上，`userMessageUuids()` 是空列表；在较旧的 CLI 上则为 null。以纯字符串发送的提示词没有你可以用来匹配的 uuid（自 0.2.9 起，启用 `waitForBackgroundAgents(true)` 时 SDK 会为每个提示词附上一个 uuid 发送，但这个 uuid 由它自己生成）；对于这类提示词，`origin` 为 null 或 `HUMAN` 只能作为尽力而为的判断。`MessageOriginExample` 演示了这一完整往返流程。字段详情：
 [ResultMessage → userMessageUuid 与 userMessageUuids](./api-message-types.md#usermessageuuid-与-usermessageuuids)。
 
 无法识别的 kind 会保持可见而不是变成错误：`kind()` 为 null，同时 `kindValue()` 保存线上字符串，`isHuman()` 为 false —— 因此未知的来源标注总是读作“非人类”。完整的 CLI 对象保留在 `raw()` 上。逐字段参考：[MessageOrigin](./api-message-types.md#messageorigin)。

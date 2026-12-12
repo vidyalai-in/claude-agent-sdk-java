@@ -68,6 +68,8 @@ public static List<Message> query(
 
 流中的每条消息都各自对应一次运行：配置了钩子、`canUseTool` 回调或 SDK MCP 服务器时，stdin 会一直保持打开，直到*最后*一条消息的运行结束（参见[查询何时返回](#查询何时返回)）。使用 `verbatimPrompts(true)` 时，每条消息都会带上 `client_composed: true` 写出，标记加在副本上；你的 map 不会被修改。
 
+空的消息流就是恢复某个被钩子延迟了工具调用的会话的方式：自 0.2.9 起，当消息流在没有任何提示词的情况下结束，但 CLI 报告有一次运行正在进行（例如它在恢复时重新运行的那个被延迟的调用）时，stdin 会保持打开直到该运行结束，因此你的钩子和 `canUseTool` 会被询问该调用。参见[钩子 → 恢复被延迟的调用](./feature-hooks.md#恢复被延迟的调用)。
+
 ### query(..., Transport transport)
 
 ```java
@@ -85,6 +87,10 @@ public static List<Message> query(Iterator<Map<String, Object>> messageStream,
 - 在 CLI 报告会话状态时，于 `idle` 时结束；
 - 否则，在第一个没有后台任务在执行的 `result` 时结束；
 - 或者，当 CLI 持续报告 `running` 时，在经过 `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`（默认 10 分钟，`0` = 不限制）且没有新轮次之后结束。
+
+在提示词流为空且配置了上述任意一项时，stdin 会立即关闭，除非 CLI 报告有一次运行正在进行；此时任何 `idle` 都会结束等待，无论是否已有结果（自 0.2.9 起）。
+
+`ClaudeAgentOptions.waitForBackgroundAgents` 在这里不起作用：它只改变 `ClaudeSDKClient.receiveResponse()`。把 `query(...)` 读到结束，才是让后台子 agent 完成的方式。如果 SDK 必须关闭 Claude Code 时（stdin 关闭 5 秒后）它仍在运行，例如因为查询被中断，它会被停止，并且自 0.2.9 起会记录一条 `WARNING`，说明未完成的工作已经丢失。
 
 参见[架构 → stdin 的生命周期](./architecture.md#stdin-的生命周期与一次运行的结束)和 [Agent → 后台子 agent 与回调](./feature-agents.md#后台子-agent-与回调)。
 
@@ -115,7 +121,8 @@ try {
 [`ResultException`](./api-exceptions.md#resultexception)。
 
 [`ClaudeSDKClient`](./api-claude-sdk-client.md) 上的流式 API 从一开始就不需要这个异常：它们会在每条
-消息到达时就把它交给你，而 `receiveResponse()` 会在 `ResultMessage` 处停止 —— 直接检查它的
+消息到达时就把它交给你，而 `receiveResponse()` 会在 `ResultMessage` 处停止（或者在启用
+`waitForBackgroundAgents(true)` 时可能产出多个）—— 直接检查它的
 `isError()` 与 `subtype()` 即可。参见[异常](./api-exceptions.md#queryfailedexception)。
 
 ## 便捷方法

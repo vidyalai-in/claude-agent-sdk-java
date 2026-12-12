@@ -147,9 +147,15 @@ record ToolPermissionContext(
     @Nullable String decisionReason,         // why this prompt was triggered (e.g. PreToolUse hook's permissionDecisionReason)
     @Nullable String title,                  // full prompt sentence ("Claude wants to read foo.txt") — use as primary prompt text
     @Nullable String displayName,            // short noun phrase ("Read file") for buttons / compact UI
-    @Nullable String description             // human-readable subtitle for the permission UI
+    @Nullable String description,            // human-readable subtitle for the permission UI
+    boolean autoModeUnchecked                // auto mode's safety check did not run for this call (since 0.2.9)
 )
 ```
+
+`autoModeUnchecked` が true になるのは、権限リクエストの `auto_mode_unchecked` が JSON の `true` の場合だけ
+です。それ以外の値は、文字列の `"true"` も含めて false として読まれるため、このフラグは CLI が本当に
+そう示した場合にのみ設定されます。[チェックできない auto モードの呼び出し](#チェックできない-auto-モードの呼び出し)を
+参照してください。
 
 `suggestions` は寛容に読み取られます：この SDK バージョンが知らない type、destination、behavior、mode を持つ提案は、リクエストを失敗させる代わりにスキップされ（`FINE` で記録）、リストでない値は空として読まれます。0.2.6 より前は、そのような提案が 1 つあるだけでコールバックがまったく呼ばれませんでした。
 
@@ -161,6 +167,7 @@ record ToolPermissionContext(
 - `new ToolPermissionContext(suggestions)` —— suggestions のみ
 - `new ToolPermissionContext(signal, suggestions)` —— signal + suggestions
 - `new ToolPermissionContext(signal, suggestions, toolUseId, agentId)` —— 拡充前の 4 引数形式
+- `new ToolPermissionContext(signal, suggestions, toolUseId, agentId, blockedPath, decisionReason, title, displayName, description)` —— `autoModeUnchecked` より前の 9 引数形式。`autoModeUnchecked` は false に設定されます
 
 ```java
 .canUseTool((toolName, input, context) -> {
@@ -177,6 +184,47 @@ record ToolPermissionContext(
            : new PermissionResultDeny("user declined"));
 })
 ```
+
+## チェックできない auto モードの呼び出し
+
+*0.2.9 以降。* `PermissionMode.AUTO` の下では、一部のツール呼び出しを安全性チェックが判断します。
+そのチェックが利用できない場合（たとえば、それを取り除くゲートウェイの背後）、Claude Code はそのチェックを
+必要とする呼び出しを拒否します。`askWhenAutoModeCannotCheck(true)` を指定すると、代わりにそれらを
+`canUseTool` コールバックに送り、`context.autoModeUnchecked()` を設定します：
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+        .permissionMode(PermissionMode.AUTO)
+        .askWhenAutoModeCannotCheck(true)
+        .canUseTool((toolName, input, context) -> {
+            String prompt = (context.title() != null) ? context.title() : ("Allow " + toolName + "?");
+            if (context.autoModeUnchecked()) {
+                // decisionReason holds the sentence to show; it can be the
+                // tool's own reason for asking, so say that nothing checked it.
+                prompt += "\nAuto mode could not check this call.";
+                if (context.decisionReason() != null) {
+                    prompt += "\n" + context.decisionReason();
+                }
+            }
+            boolean ok = askUser(prompt);
+            return CompletableFuture.completedFuture(
+                    ok ? new PermissionResultAllow()
+                       : new PermissionResultDeny("user declined"));
+        })
+        .build();
+```
+
+- `canUseTool` に人間が応答する場合にのみ有効にしてください。すべてを許可するコールバックでは、
+  それらの呼び出しがまったくチェックされずに実行されてしまいます。
+- 許可はその 1 回の呼び出しだけに適用されます：CLI は一緒に返された `updatedPermissions` を破棄します。
+- チェックが失敗またはタイムアウトした場合や、auto モードの拒否ルールに該当する場合、呼び出しは
+  拒否されたままです。
+- `canUseTool` がなければ効果はありません。
+- このオプションは `initialize` 制御リクエストで、true の場合にのみ送られます。Claude Code 2.1.339 以降が
+  必要です。それより古いバージョンはこれを無視し、呼び出しを拒否し続けます。
+
+TypeScript SDK の `askWhenAutoModeCannotCheck` および Python SDK の `ask_when_auto_mode_cannot_check` に
+対応します。
 
 ## PermissionDecision（PreToolUse フック内）
 
@@ -199,6 +247,13 @@ new PermissionResultAllow()
 // Deny with reason
 new PermissionResultDeny("Reason for denial")
 ```
+
+Claude Code は拒否のメッセージをエラーのツール結果に入れることがあり、Messages API は内容が空のツール
+結果を拒否します。そのため 0.2.9 以降、メッセージが空白（null、空、または空白文字のみ。ノーブレーク
+スペースなどの Unicode の空白区切り文字も含む）の拒否は、ツール名を埋め込んだ
+`Permission to use <tool> has been denied.` として送られます。これは引数なしの
+`new PermissionResultDeny()` も対象とします。レコード自体は変更されません：`message()` と `toMap(...)` は
+引き続き空白の値を返し、この文が入れられるのは応答が CLI に書き込まれるときだけです。
 
 ### 権限の更新
 

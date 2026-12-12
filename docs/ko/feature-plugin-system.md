@@ -21,8 +21,8 @@ public record SdkPluginConfig(String type, String path) {
 }
 ```
 
-`"local"` 타입만 지원됩니다. 전송 계층은 `local` 플러그인마다 CLI 명령에 `--plugin-dir <path>`를
-추가합니다. 0.2.6부터는 다른 `type`을 가진 구성이 있으면 `connect()`가 `IllegalArgumentException`
+`"local"` 타입만 지원됩니다. 전송 계층은 `local` 플러그인마다 CLI 명령에 `--plugin-dir=<path>`를
+추가합니다(0.2.9부터 하나의 인자이며, 경로가 null이면 `CLIConnectionException`을 던집니다). 0.2.6부터는 다른 `type`을 가진 구성이 있으면 `connect()`가 `IllegalArgumentException`
 (`Unsupported plugin type: …`)을 던집니다. Python SDK가 `ValueError`를 일으키는 것과 같습니다. 이전에는
 경고와 함께 건너뛰었습니다. 구성은 `local(...)`로 만드세요.
 

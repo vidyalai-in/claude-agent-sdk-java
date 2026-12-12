@@ -622,6 +622,30 @@ try (var client = ClaudeSDK.createClient()) {
 
 Es `null` cuando la CLI no informó de una razón terminal: versiones antiguas de la CLI, o un resultado que no pasó por el bucle de la consulta, como un comando de barra local.
 
+#### Varios resultados en una misma respuesta
+
+Cada turno termina en su propio `ResultMessage` y, por defecto, `receiveResponse()` se detiene tras el primero. Con `ClaudeAgentOptions.waitForBackgroundAgents(true)` (desde la 0.2.9), `receiveResponse()` sigue leyendo mientras Claude Code informe de que está ocupado, por ejemplo mientras se ejecuta un subagente en segundo plano, y entrega los turnos que Claude ejecuta cuando ese trabajo termina, cada uno con su propio `ResultMessage`, hasta que Claude Code está inactivo. El código que lee `result()` o suma `totalCostUsd()` en un bucle `receiveResponse()` debe entonces contar con más de uno, y puede usar `origin()` (consulta [Origen del mensaje](#origen-del-mensaje)) para distinguir un turno de seguimiento en segundo plano del turno que inició tu prompt:
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+        .waitForBackgroundAgents(true)
+        .build();
+
+try (ClaudeSDKClient client = new ClaudeSDKClient(options)) {
+    client.connect("Start a background agent to review the module, then summarize");
+    for (Message msg : client.receiveResponse()) {
+        if (msg instanceof ResultMessage result) {
+            MessageOrigin origin = result.origin();
+            boolean followUp = origin != null
+                    && origin.kind() == MessageOriginKind.TASK_NOTIFICATION;
+            System.out.println((followUp ? "Follow-up: " : "Result: ") + result.result());
+        }
+    }
+}
+```
+
+La respuesta también puede terminar en un mensaje que no sea un `ResultMessage`, y `disconnect()` la termina antes de tiempo sin error. Consulta [Conversaciones interactivas](./feature-interactive-conversations.md) para ver cuándo termina la espera.
+
 ### DeferredToolUse
 
 ```java
@@ -878,7 +902,7 @@ while (messages.hasNext()) {
 }
 ```
 
-Lee con `receiveMessages()`: `receiveResponse()` se detiene en el primer resultado, que puede ser el de un turno inyectado. Usa un uuid nuevo para cada mensaje, porque la CLI puede omitir uno cuyo uuid ya ha visto. Los resultados de error también llevan el uuid, así que comprueba `isError()` y `terminalReason()` antes de dar el prompt por respondido. `userMessageUuids()` es una lista vacía en un turno interrumpido y null en CLI antiguas. Los prompts enviados como una cadena simple no tienen uuid; para ellos, un `origin` null o `HUMAN` es solo una aproximación. `MessageOriginExample` ejecuta este recorrido completo. Detalles de los campos:
+Lee con `receiveMessages()`: `receiveResponse()` se detiene en el primer resultado, que puede ser el de un turno inyectado (con `waitForBackgroundAgents(true)` sigue leyendo hasta los resultados posteriores; consulta [Varios resultados en una misma respuesta](#varios-resultados-en-una-misma-respuesta)). Usa un uuid nuevo para cada mensaje, porque la CLI puede omitir uno cuyo uuid ya ha visto. Los resultados de error también llevan el uuid, así que comprueba `isError()` y `terminalReason()` antes de dar el prompt por respondido. `userMessageUuids()` es una lista vacía en un turno interrumpido y null en CLI antiguas. Los prompts enviados como una cadena simple no tienen ningún uuid que puedas asociar (con `waitForBackgroundAgents(true)` el SDK envía cada prompt con uno desde la 0.2.9, pero lo genera él mismo); para ellos, un `origin` null o `HUMAN` es solo una aproximación. `MessageOriginExample` ejecuta este recorrido completo. Detalles de los campos:
 [ResultMessage → userMessageUuid y userMessageUuids](./api-message-types.md#usermessageuuid-y-usermessageuuids).
 
 Los kinds no reconocidos siguen siendo visibles en lugar de convertirse en errores: `kind()` es null mientras `kindValue()` guarda la cadena del protocolo, y `isHuman()` es false, así que una atribución desconocida siempre se lee como «no humana». El objeto completo de la CLI se conserva en `raw()`. Referencia campo a campo: [MessageOrigin](./api-message-types.md#messageorigin).

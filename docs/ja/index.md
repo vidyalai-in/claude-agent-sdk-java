@@ -46,6 +46,9 @@ Claude Agent SDK for Java は、Claude の AI 機能を Java アプリケーシ�
   - 制御メソッド
   - セッション管理
   - スレッド安全性
+  - `waitForBackgroundAgents` —— `receiveResponse()` は Claude がアイドルになるまで読み続け、バックグラウンドのサブエージェントが引き起こすターンも返す
+  - `receiveResponse()` ループの内側からの `disconnect()` は、エラーなしでループを終了する
+  - まだ実行中の CLI を停止する必要があるときに `close()` が出力する警告
   - 完全なサンプル
 
 - **[設定オプション](./feature-configuration-options.md)** —— ClaudeAgentOptions ビルダー完全ガイド
@@ -56,6 +59,8 @@ Claude Agent SDK for Java は、Claude の AI 機能を Java アプリケーシ�
   - モデルの設定
   - 環境変数、および SDK 自身が設定する環境変数
   - `verbatimPrompts` —— `@path` 展開やスラッシュコマンドなしでプロンプトを届ける
+  - サンドボックスの設定：ファイルシステムのルール、認証情報の注入（ファイル、環境変数、AWS のペア、SigV4）、ripgrep、TLS 終端、厳格な許可リスト。`SandboxSettings` と `SandboxNetworkConfig` の `builder()`
+  - `settings` の `sandbox` ブロックへキーごとにマージされる `sandbox` オプション
   - フックとコールバック
   - よくあるパターンの完全なサンプル
 
@@ -67,6 +72,7 @@ Claude Agent SDK for Java は、Claude の AI 機能を Java アプリケーシ�
   - ResultMessage 上の DeferredToolUse、`apiErrorStatus` HTTP ステータスフィールド
   - ConversationResetMessage —— セッション途中で会話が置き換えられた場合（例：`/clear`）
   - メッセージの出所 —— 自分のターンとセッションが差し込んだターンの見分け方
+  - `waitForBackgroundAgents` 使用時に 1 回の `receiveResponse()` で複数の `ResultMessage` が返ること
   - コンテンツブロック（Text、Thinking、ToolUse、ToolResult）
   - パターンマッチング
   - サンプルとベストプラクティス
@@ -104,6 +110,7 @@ Claude Agent SDK for Java は、Claude の AI 機能を Java アプリケーシ�
   - 切り詰めレジューム（`resumeSessionAt` / `resumeDropsTurn`）—— 安全に過去の地点へ巻き戻す
   - SDKSessionInfo（tag、createdAt、null 許容の fileSize を含む）と SessionMessage 型
   - offset によるページネーションと worktree のサポート
+  - ディレクトリのセッションの見つけ方（200 文字を超えるパスを含む。ハッシュ接尾辞付きのディレクトリは、そのセッションがこのパスを記録している場合にのみ使われる）
 
 - **[Session Store](./feature-session-store.md)** —— トランスクリプトを S3 / Postgres / Redis / 独自バックエンドへミラーする
   - 同期版と非同期版（`CompletableFuture`）を持つ `SessionStore` アダプタプロトコル
@@ -113,7 +120,8 @@ Claude Agent SDK for Java は、Claude の AI 機能を Java アプリケーシ�
   - 変更 API：`renameSessionViaStore`、`tagSessionViaStore`、`deleteSessionViaStore`、`forkSessionViaStore`
   - ローカル→ストアの再生のための `importSessionToStore`、致命的でない追記失敗のための `MirrorErrorMessage`
   - 公開された `SessionStoreConformance` テストハーネス（14 の契約、フレームワーク非依存）
-  - ストアからのレジューム（サブプロセスは一時的な `CLAUDE_CONFIG_DIR` を受け取ります）、トランスクリプトのミラーバッチャー
+  - ストアからのレジューム（サブプロセスは一時的な `CLAUDE_CONFIG_DIR` を受け取り、`CLAUDE_SECURESTORAGE_CONFIG_DIR` によって OS の認証情報ストアのログインを維持します）、トランスクリプトのミラーバッチャー
+  - 続行できるものがないストアでの `continueConversation` は新しいセッションを開始する（ストア使用時に `--continue` が渡されることはない）
 
 - **[Skills](./feature-skills.md)** —— メインセッション向けのトップレベル `skills` オプション
   - 3 つのモード：`skillsAll()`、`skills(List)`、`skills(List.of())`
@@ -141,7 +149,7 @@ Claude Agent SDK for Java は、Claude の AI 機能を Java アプリケーシ�
   - ビルダーがモデル化していない出力キーのための `HookOutput.Builder.extraField(...)`
   - 21 種類すべてのフック固有出力型（例：Stop フックの `additionalContext` でモデルに処理を続けさせる）
   - PostToolUse の `updatedToolOutput`（任意のツールの出力を置き換え）と `updatedMCPToolOutput`
-  - `PermissionDecision.DEFER` と ResultMessage 上の `DeferredToolUse`
+  - `PermissionDecision.DEFER` と ResultMessage 上の `DeferredToolUse`。再開された保留中のツール呼び出しはフックと `canUseTool` に届く
   - `includeHookEvents` と HookEventMessage ストリーム
   - よくあるユースケースのサンプル
 
@@ -150,10 +158,13 @@ Claude Agent SDK for Java は、Claude の AI 機能を Java アプリケーシ�
   - カスタム権限コールバック（`"ask"` の判断時のみ発火）
   - シャドーイングと、`settingSources(List.of())` によるコールバックの決定性の維持
   - 拡充された `ToolPermissionContext`（`title`、`displayName`、`description`、`decisionReason`、`blockedPath`）
+  - `askWhenAutoModeCannotCheck` と `ToolPermissionContext.autoModeUnchecked()` —— 安全性チェックが利用できないとき、auto モードの拒否は `canUseTool` に送られる
+  - メッセージが空の拒否は `Permission to use <tool> has been denied.` として送信される
   - パスベース、時間ベース、ユーザー確認のサンプル
 
 - **[ストリーミングイベント](./feature-streaming-events.md)** —— 部分メッセージのリアルタイム更新
   - ストリーミングの有効化
+  - 思考のストリーミング（要約された適応型思考）
   - ストリームイベントの処理
   - UI 統合のサンプル
 
@@ -162,6 +173,7 @@ Claude Agent SDK for Java は、Claude の AI 機能を Java アプリケーシ�
   - デフォルト実装
   - カスタムトランスポートのサンプル
   - Windows のバッチスクリプトの拒否と、npm の `claude.cmd` 配置向けの明示的なオプトイン
+  - 1 つの `--flag=value` 引数として渡されるオプション値（`--settings` などいくつかは 2 つの引数のまま）
 
 - **[プラグインシステム](./feature-plugin-system.md)** —— Claude Code プラグインの読み込み
   - `SdkPluginConfig.local(path)` → `--plugin-dir`

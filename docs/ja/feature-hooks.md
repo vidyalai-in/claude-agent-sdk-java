@@ -465,6 +465,41 @@ for (Message msg : ClaudeSDK.query(prompt, options)) {
 `DeferredToolUse` は `id`、`name`、`input` を保持します。`ResultMessage` の完全な形については
 [メッセージ型](./feature-message-types.md#resultmessage)を参照してください。
 
+### 保留された呼び出しの再開
+
+保留された呼び出しを進めるには、セッションを再開します。再開時、Claude Code は新しいプロンプトなしで
+保留されたツール呼び出しを再実行し、その再実行は制御プロトコルを通じて `PreToolUse` フック、
+`canUseTool`、SDK MCP サーバーに再び問い合わせます。そのため、実行中は stdin を開いたままにして
+おく必要があります。
+
+0.2.9 以降、SDK は stdin を開いたままにします：プロンプトのストリームがプロンプトを書き込まずに終わり、
+CLI が実行中の処理を報告している場合、その実行が終わる（CLI が `idle` を報告する）まで stdin は
+開いたままになります。CLI が実行中の処理を持つとみなされるのは、最新の `session_state_changed`
+メッセージが `running` または `requires_action` を示している場合、あるいはそのようなメッセージが
+まだ届いていない段階で、`initialize` レスポンスに `resumes_deferred_tool: true` があるか、
+`session_state` がそれらの状態のいずれかである場合です。プロンプトがなく実行中の処理も報告されない
+場合は、従来どおり stdin はすぐに閉じられます。
+
+Claude Code 2.1.261 以降は `--await-initialize` も受け付けます。このフラグの下では、CLI は stdin の
+最初の行として SDK の `initialize` リクエストを期待します。Python SDK はこのフラグを自ら追加しますが、
+それは同梱する CLI に対してだけです。Java SDK は CLI を同梱せず、このフラグを追加することもないため、
+`extraArgs` を通じて値なしのフラグとして渡してください：
+
+```java
+Map<String, String> extraArgs = new HashMap<>();
+extraArgs.put("await-initialize", null);   // bare flag; Map.of cannot hold a null
+
+ClaudeAgentOptions resumeOptions = options.toBuilder()
+    .resume(sessionId)                     // the session whose call was deferred
+    .extraArgs(extraArgs)
+    .build();
+
+// No prompt: the CLI reruns the deferred call, and the hooks above decide again.
+for (Message msg : ClaudeSDK.query(Collections.emptyIterator(), resumeOptions)) {
+    // ...
+}
+```
+
 ## ストリーム上のフックライフサイクルイベント
 
 `ClaudeAgentOptions` に `includeHookEvents(true)` を設定すると、フックのライフサイクルイベントを

@@ -84,6 +84,19 @@ public void close()
 EOF と終了のための猶予期間が与えられ、割り込みフラグは保持されます。呼び出し元のコールバックが
 処理中のリクエストには応答が返されないままになります。
 
+組み込みのトランスポートでは、stdin が閉じられてから Claude Code に 5 秒間の終了猶予が
+与えられます。その後もまだ実行中の場合（まだ応答を書き込んでいる、またはバックグラウンドの
+サブエージェントやシェルコマンドで処理中）、SDK はそれを停止し、その処理は失われ、プロセス ID を
+示す `WARNING` が `java.util.logging` を通じて 1 件ログに出力されます（0.2.9 以降）。
+バックグラウンドのサブエージェントを先に終わらせるには、
+[`waitForBackgroundAgents(true)`](#バックグラウンドのサブエージェントを待つ) を設定し、切断する前に
+`receiveResponse()` を最後まで読んでください。
+
+このスレッドでも別のスレッドでも、読み取り中の `receiveResponse()` または `receiveMessages()`
+ループはエラーなしで終了するため、`waitForBackgroundAgents` の有無にかかわらず、ループ本体から
+`disconnect()` を呼び出しても安全です。ループがまだ読んでいないメッセージは、CLI からの未読の
+エラーも含めて破棄されます。
+
 ## メッセージの送信
 
 ### sendMessage(String prompt)
@@ -199,6 +212,59 @@ public Iterable<Message> receiveResponse()
 
 **送出**：`receiveMessages()` と同様、待機中のスレッドが割り込まれた場合は
 `InterruptedException` を原因とする `ClaudeSDKException`。割り込みフラグは復元されます
+
+`waitForBackgroundAgents` を使わない場合、最後のメッセージは常に `ResultMessage` です。
+`disconnect()`（ループ本体から、または別のスレッドから）は、応答をエラーなしで早期に終了させます。
+`ResultMessage` より前に終わることもあります。
+
+#### バックグラウンドのサブエージェントを待つ
+
+0.2.9 以降、`ClaudeAgentOptions.builder().waitForBackgroundAgents(true)` を指定すると、
+Claude Code がまだ処理中であると報告している間（たとえば、バックグラウンドで開始した
+サブエージェントが実行中であるため）、`receiveResponse()` は `ResultMessage` の後も読み続けます。
+その処理が終わったときに Claude が実行するターンも、`ResultMessage` を含めて、Claude Code が
+アイドル状態を報告するまで返されます。そのため 1 つの応答に複数の `ResultMessage` オブジェクトが
+含まれることがあり、別のメッセージ型で終わることもあります。ターン間に `interrupt()` した後は、
+1 つも含まれないこともあります。
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+        .waitForBackgroundAgents(true)
+        .build();
+
+try (ClaudeSDKClient client = new ClaudeSDKClient(options)) {
+    client.connect();
+    client.query("Start a background agent to survey the repo, then summarize.");
+    for (Message msg : client.receiveResponse()) {
+        if (msg instanceof ResultMessage result) {
+            System.out.println("Turn done: " + result.result());
+        }
+    }
+}   // the background agent's follow-up turn was read before close()
+```
+
+待機が終わるのは次の場合です：
+
+- 結果の後に Claude Code がアイドル状態を報告したとき
+- 自分のプロンプトへの回答が届いた後に、別のプロンプトを送ったとき（そのプロンプトのターンは
+  次の呼び出しが読みます）
+- ストリームの終わり、またはクライアントが切断したとき
+- 新しいターンが始まらないまま、ターン間で `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` が経過したとき。
+  値はミリ秒単位で、オプションの `env`、次にプロセスの環境から読み取られます。デフォルトは
+  10 分で、`0` は無制限を意味します。SDK が開始を確認したバックグラウンドのサブエージェントや
+  ワークフローがまだ実行中の間は一切制限がなく、Claude が `canUseTool` コールバックを待っている間
+  （セッション状態 `requires_action`）は時計が止まります。
+
+バックグラウンドのシェルコマンド（`run_in_background` 付きの `Bash`）は待ちません：Claude Code は
+それを処理中の要因として数えないためです。このオプションには Claude Code 2.1.284 以降が必要で、
+`CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0` または `CLAUDE_CODE_SDK_READS_SESSION_STATE=0` が
+設定されている場合は効果がありません。その場合、`receiveResponse()` は従来どおり最初の結果で
+停止します。結果とプロンプトを対応づけるため、クライアントが書き込むすべてのプロンプトに `uuid` が
+付きます（ストリーミングするメッセージに自分で設定した空でない文字列の `uuid` は保持されます）。
+これが依存するセッション状態のフレームが `receiveMessages()` から返されることはありません。
+`ClaudeSDK.query()` はこのオプションを無視します。
+[バックグラウンドのサブエージェントを待つ](./feature-interactive-conversations.md#バックグラウンドのサブエージェントを待つ)を
+参照してください。
 
 ## 制御メソッド
 

@@ -213,6 +213,8 @@ record ResultMessage(
 }
 ```
 
+Um `ResultMessage` encerra cada turno. `ClaudeSDKClient.receiveResponse()` normalmente para após o primeiro, mas com `ClaudeAgentOptions.waitForBackgroundAgents(true)` (desde a 0.2.9) continua lendo enquanto o Claude Code informa que está ocupado, por exemplo enquanto um subagente em segundo plano é executado, de modo que uma única resposta pode entregar vários: o resultado do seu turno e depois um para cada turno que o Claude executa quando esse trabalho em segundo plano termina. Use `origin` e `userMessageUuid` / `userMessageUuids` (abaixo) para diferenciá-los.
+
 Quando uma execução termina em um resultado de erro terminal, o CLI também sai com código diferente
 de zero, e o SDK reporta isso como uma
 [`ResultException`](./api-exceptions.md#resultexception) com a mesma carga útil desta mensagem — veja
@@ -242,7 +244,10 @@ estão disponíveis para quem escreveu contra formatos anteriores.
   turno interrompido, o que continua sendo diferente de `null`.
 
 Ambos cobrem apenas mensagens enviadas como mapas com uma string `uuid` de nível superior; prompts
-passados como string simples não têm uuid. Use um uuid novo para cada mensagem, pois o CLI pode
+passados como string simples não têm uuid, a menos que o cliente tenha
+`ClaudeAgentOptions.waitForBackgroundAgents(true)` definido: desde a 0.2.9, ele então envia todo
+prompt com um `uuid`, mantendo um `uuid` de string não vazia já presente no mapa da mensagem e
+gerando um caso contrário, para que o SDK possa associar resultados a prompts. Use um uuid novo para cada mensagem, pois o CLI pode
 ignorar uma cujo uuid já tenha visto. Ambos são nulos quando o turno não recebeu nenhuma mensagem
 desse tipo, e em CLIs mais antigos; `userMessageUuids` também é nulo em alguns resultados de erro e em
 CLIs que informam apenas `userMessageUuid`. Eles também são preenchidos em resultados de erro, então
@@ -628,7 +633,11 @@ if (myUuid.equals(result.userMessageUuid()) || uuids.contains(myUuid)) {
 ```
 
 Leia com `receiveMessages()`: `receiveResponse()` para no primeiro resultado, que pode ser o de um
-turno injetado. Prompts enviados como string simples não carregam uuid; para eles, um `origin` nulo
+turno injetado. Com `waitForBackgroundAgents(true)`, ele continua lendo depois desse resultado até
+o Claude Code ficar ocioso, então um loop de `receiveResponse()` também vê os resultados dos turnos
+posteriores. Prompts enviados como string simples não carregam um uuid que você possa associar (com
+`waitForBackgroundAgents` o SDK gera um, mas `query(String)` não retorna nada, então o seu código
+nunca o vê); para eles, um `origin` nulo
 ou `HUMAN` é apenas uma aproximação. `MessageOriginExample` envia um prompt dessa forma e verifica
 seu uuid no resultado.
 

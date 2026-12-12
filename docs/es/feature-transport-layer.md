@@ -40,27 +40,30 @@ Transport transport = new SubprocessCLITransport(options);
 - Lectura con búfer
 - Soporte de callback de stderr
 - Limpieza automática
-- Apagado ordenado con periodo de gracia (espera a que el subproceso vuelque el archivo de sesión tras el EOF del stdin antes de enviar SIGTERM)
+- Apagado ordenado con periodo de gracia (espera a que el subproceso vuelque el archivo de sesión tras el EOF del stdin antes de enviar SIGTERM, y registra un `WARNING` cuando tiene que detener un CLI que sigue en ejecución; consulta **`close()` acotado** más abajo)
 - Establece `CLAUDE_CODE_ENTRYPOINT=sdk-java` por defecto (se puede sobrescribir con `ClaudeAgentOptions.env()`)
 - Establece `CLAUDE_CODE_SDK_READS_SESSION_STATE=1` salvo que el `env()` del llamante o el entorno heredado ya la nombren (con cualquier combinación de mayúsculas y minúsculas), de modo que el CLI informa con marcos `session_state_changed` marcados con `sdk_host_only`; `QueryHandler` los lee para decidir cuándo puede cerrarse el stdin y los descarta antes de que lleguen al consumidor. Consulta [Arquitectura → Ciclo de vida del stdin](./architecture.md#ciclo-de-vida-del-stdin-y-el-final-de-una-ejecución). La lista completa de variables que establece el transporte está en [Opciones de configuración → env()](./feature-configuration-options.md#env).
 - Comprueba la versión del CLI a partir del campo `claude_code_version` del primer mensaje `system`/`init`, una vez por transporte, de modo que `cliPath` solo se ejecuta para iniciar la sesión (no hay una sonda `<cli> -v` aparte). Registra un `WARNING` cuando el CLI no informa de ninguna versión: las versiones anteriores a la 2.0.0, y las primeras versiones 2.0, no la envían. También avisa cuando `verbatimPrompts` está activo y el CLI es anterior a la 2.1.248 (que ignora `client_composed`) o no informa de versión, lo que se muestra como `unknown`. Definir `CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK` desactiva la comprobación.
-- Fusiona `settings` con `sandbox` en un único valor de `--settings` cuando ambos están definidos, y hace fallar `connect()` con `CLIConnectionException` cuando los ajustes no se pueden cargar, en lugar de descartarlos. Consulta [Opciones de configuración → settings()](./feature-configuration-options.md#settings).
+- Fusiona la opción `sandbox` en el bloque `sandbox` de `settings`, clave por clave (desde la 0.2.9; antes reemplazaba el bloque), y envía el resultado como un único valor de `--settings`. Hace fallar `connect()` con `CLIConnectionException` cuando los ajustes no se pueden cargar, en lugar de descartarlos. Consulta [Opciones de configuración → sandbox()](./feature-configuration-options.md#sandbox) y [settings()](./feature-configuration-options.md#settings).
 
 ### Reenvío de flags del CLI
 
-`SubprocessCLITransport.buildCommand()` traduce `ClaudeAgentOptions` a flags del CLI. Flags
-destacadas relacionadas con las opciones recientes:
+`SubprocessCLITransport.buildCommand()` traduce `ClaudeAgentOptions` a flags del CLI. Desde la 0.2.9,
+el valor de una opción va unido a su flag como un único argumento `--flag=value`; consulta
+[Valores de opción como `--flag=value`](#valores-de-opción-como---flagvalue-029) para ver las
+excepciones. Flags destacadas relacionadas con las opciones recientes:
 
 | Opción | Flag(s) del CLI | Notas |
 |---|---|---|
 | `sessionStore(...)` | `--session-mirror` | Se añade cuando `sessionStore != null`. Indica al CLI que emita marcos `transcript_mirror` por stdout, que el SDK separa y reenvía al `SessionStore` configurado. |
-| `thinking(ThinkingConfigAdaptive(SUMMARIZED))` | `--thinking adaptive --thinking-display summarized` | `--thinking-display` solo se reenvía para configuraciones `Adaptive` y `Enabled` (y únicamente cuando `display != null`); `Disabled` nunca la emite. |
-| `thinking(ThinkingConfigEnabled(20000, OMITTED))` | `--max-thinking-tokens 20000 --thinking-display omitted` | Ambas flags salen juntas cuando `display` está definido. |
-| `systemPrompt(SystemPromptCustom.of(p, …))` | `--system-prompt <p>` | Igual que una cadena simple; `snapshot` viaja en la petición `initialize`. |
-| `plugins(List.of(SdkPluginConfig.local(dir)))` | `--plugin-dir <dir>` | Una por cada plugin `local`; cualquier otro tipo lanza `IllegalArgumentException` (antes de la 0.2.6 se omitían). |
-| `thinking(ThinkingConfigEnabled(0))` | `--max-thinking-tokens 0` | Un presupuesto cero se acepta y se envía, igual que en el SDK de Python. |
+| `thinking(ThinkingConfigAdaptive(SUMMARIZED))` | `--thinking=adaptive --thinking-display=summarized` | `--thinking-display` solo se reenvía para configuraciones `Adaptive` y `Enabled` (y únicamente cuando `display != null`); `Disabled` nunca la emite. |
+| `thinking(ThinkingConfigEnabled(20000, OMITTED))` | `--max-thinking-tokens=20000 --thinking-display=omitted` | Ambas flags salen juntas cuando `display` está definido. |
+| `systemPrompt(SystemPromptCustom.of(p, …))` | `--system-prompt=<p>` | Igual que una cadena simple; `snapshot` viaja en la petición `initialize`. Un `p` null lanza `CLIConnectionException` (desde la 0.2.9). |
+| `plugins(List.of(SdkPluginConfig.local(dir)))` | `--plugin-dir=<dir>` | Una por cada plugin `local`; cualquier otro tipo lanza `IllegalArgumentException` (antes de la 0.2.6 se omitían). Un `dir` null lanza `CLIConnectionException` (desde la 0.2.9). |
+| `thinking(ThinkingConfigEnabled(0))` | `--max-thinking-tokens=0` | Un presupuesto cero se acepta y se envía, igual que en el SDK de Python. |
+| `continueConversation(true)` | `--continue` | Solo sin `sessionStore` (desde la 0.2.9). Con un store, el SDK resuelve a partir del store la sesión que se continúa y la reanuda con `--resume=<id>`; cuando el store no tiene nada que continuar (ninguna sesión, o solo sidechains), la sesión empieza de cero. Antes de la 0.2.9 el CLI seguía recibiendo `--continue` y continuaba la transcripción local más reciente del cwd, que quizá el store nunca había visto. |
 | `maxTurns(0)`, `model("")`, `fallbackModel("")`, `permissionPromptToolName("")`, `resume("")`, `sessionId("")`, `settings("")`, `mcpServersJson("")` | *(ninguna)* | Las cadenas vacías y el `0` se omiten, igual que Python omite los valores falsy (desde la 0.2.6). |
-| `mcpServers(Map)`, `outputFormat(json_schema)` | `--mcp-config`, `--json-schema` | Un valor que no se puede serializar hace fallar `connect()` con `CLIConnectionException` en lugar de descartar la flag. |
+| `mcpServers(Map)`, `outputFormat(json_schema)` | `--mcp-config <json>`, `--json-schema=<json>` | Un valor que no se puede serializar hace fallar `connect()` con `CLIConnectionException` en lugar de descartar la flag. |
 
 **Redirección de stderr**: el stderr solo se redirige cuando `options.stderrCallback() != null`. Si
 no, el CLI hereda el stderr de la JVM (desde la 0.2.6, igual que hace el `stderr=None` del SDK de
@@ -86,10 +89,23 @@ llena ya no pueden dejarlo colgado:
    escritura lo suelta.
 2. Espera hasta 5 s a que el CLI salga tras el EOF de stdin, para que pueda volcar su archivo de
    sesión.
-3. SIGTERM y luego espera hasta 5 s.
-4. SIGKILL y luego espera hasta 5 s.
+3. Si el CLI sigue en ejecución, registra un único `WARNING` (desde la 0.2.9) y después envía SIGTERM y
+   espera hasta 5 s. El aviso indica el pid del CLI y el periodo de gracia, dice que se perdió trabajo
+   sin terminar, como una respuesta en curso, un subagente o un comando de shell en segundo plano, y
+   sugiere leer `ClaudeSDK.query()` hasta el final, o activar `waitForBackgroundAgents(true)` y leer
+   `receiveResponse()` hasta el final antes de desconectar (consulta [Conversaciones interactivas →
+   Esperar a los subagentes en segundo plano](./feature-interactive-conversations.md#esperar-a-los-subagentes-en-segundo-plano)).
+   No se registra nada si el CLI salió entretanto.
+4. Si sigue en ejecución, SIGKILL y luego espera hasta 5 s. Este paso se registra en `FINE` (desde la
+   0.2.9; antes era un `WARNING`, igual que el paso de SIGTERM).
 5. Apaga los ejecutores lectores de stderr y stdout (2 s, y luego 1 s forzado) y después cierra las
    tuberías que tienen debajo.
+
+El aviso del paso 3 dice:
+
+```
+Claude Code (pid 12345) was still running 5 seconds after its input was closed, so the SDK stopped it. Any unfinished work was lost, such as a reply in progress, a sub-agent or a background shell command. To let background sub-agents finish, read ClaudeSDK.query() to the end, or set ClaudeAgentOptions.waitForBackgroundAgents(true) and read ClaudeSDKClient.receiveResponse() to the end before disconnecting.
+```
 
 Una interrupción no acorta estas esperas. `close()` borra el indicador de interrupción mientras dura
 y lo vuelve a activar al terminar, así que quien llama con el indicador activado, o es interrumpido
@@ -120,6 +136,67 @@ inicial por ser un ID de sesión no válido. Esto ocurre a nivel de argv (un arg
 **sin ningún shell de por medio**), así que es inyección de flags, no ejecución de comandos, y solo
 afecta a las aplicaciones que reenvían entrada no confiable a estas opciones. Sigue el mismo estilo
 `--setting-sources=` ya usado en otros puntos de `buildCommand()`.
+
+Desde la 0.2.9 esta forma ya no es exclusiva de estas dos opciones: todos los valores de opción salen
+como `--flag=value`. Consulta la sección siguiente.
+
+### Valores de opción como `--flag=value` (0.2.9)
+
+**Cambio incompatible.** Desde la 0.2.9, `buildCommand()` une el valor de cada opción a su flag como
+un único argumento `--flag=value`, donde antes enviaba dos argumentos (`--flag`, `value`). Un valor
+que empieza por guiones, como un prompt de sistema, un nombre de modelo o un directorio, podría de lo
+contrario ser leído por el CLI como una opción por sí mismo. Para el CLI, todo lo que va tras el
+primer `=` es el valor, aunque esté vacío, empiece por guiones o parezca otra opción. Esto extiende a
+todas las opciones el endurecimiento de `resume`/`sessionId` de la 0.1.19 descrito arriba, como hace
+el SDK de Python (#1501).
+
+| Opción | Antes de la 0.2.9 | Desde la 0.2.9 |
+|---|---|---|
+| `model("claude-sonnet-5")` | `--model`, `claude-sonnet-5` | `--model=claude-sonnet-5` |
+| `systemPrompt("-v is verbose")` | `--system-prompt`, `-v is verbose` | `--system-prompt=-v is verbose` |
+| sin `systemPrompt` | `--system-prompt`, `""` | `--system-prompt=` |
+| `tools(List.of())` | `--tools`, `""` | `--tools=` (desactiva todas las herramientas) |
+| `addDirs(List.of(Path.of("/libs")))` | `--add-dir`, `/libs` | `--add-dir=/libs` |
+| `thinking(new ThinkingConfigDisabled())` | `--thinking`, `disabled` | `--thinking=disabled` |
+
+Lo mismo se aplica a `--append-system-prompt`, `--system-prompt-file`, `--allowedTools`,
+`--disallowedTools`, `--max-turns`, `--max-budget-usd`, `--task-budget`, `--fallback-model`,
+`--betas`, `--permission-prompt-tool`, `--permission-mode`, `--resume-session-at`,
+`--resume-drops-turn`, `--setting-sources`, `--plugin-dir`, `--max-thinking-tokens`,
+`--thinking-display`, `--effort` y `--json-schema`. Las flags sin valor (`--continue`,
+`--fork-session`, `--include-partial-messages`, `--include-hook-events`, `--strict-mcp-config`,
+`--session-mirror`, `--verbose`) no cambian.
+
+Estas conservan dos argumentos:
+
+| Flag | Se emite | Por qué |
+|---|---|---|
+| `--output-format`, `--input-format` | `--output-format`, `stream-json` / `--input-format`, `stream-json` | Valores fijos que el SDK envía siempre. |
+| `--settings` (la opción `settings`, o los ajustes fusionados con `sandbox`) | `--settings`, `<value>` | Claude Code 2.0.69 y anteriores ignoran `--settings=<value>`. Un valor que empieza por `-` solo puede ser una ruta de archivo, así que se envía como `./<value>`: el mismo archivo, y ya no legible como una opción. |
+| `--mcp-config` a partir de `mcpServers(Map)` | `--mcp-config`, `<json>` | Como lo envía el SDK de TypeScript. El JSON empieza por `{`, así que el CLI no puede leerlo como una opción. |
+| `--mcp-config` a partir de `mcpServers(Path)` o `mcpServersJson(String)` | `--mcp-config`, `<value>` | Como la forma de mapa, salvo que un valor que empieza por `-` (solo puede serlo una ruta) se une: `--mcp-config=<value>`. |
+| Entradas de `extraArgs` | `--<key>`, `<value>` | `extraArgs` puede nombrar una flag que el CLI declara sin valor, y el CLI rechaza `--flag=value` en esos casos. Un valor que empieza por `-` se une. Consulta [Vinculación de valores en `extraArgs`](#vinculación-de-valores-en-extraargs-0121). |
+
+**Un valor null lanza una excepción.** Un valor que llega a su flag como null hace fallar `connect()`
+con `CLIConnectionException` indicando la flag, antes de lanzar ningún proceso:
+
+```
+The value for --system-prompt is null. Set it to a string or path, or remove the option.
+```
+
+Esto se aplica a un `SystemPromptCustom` cuyo `prompt` es null (`--system-prompt`), a un
+`SystemPromptFile` cuyo `path` es null (`--system-prompt-file`) y a un `SdkPluginConfig` local cuyo
+`path` es null (`--plugin-dir`). Las opciones sin definir nunca llegan a esta comprobación: no envían
+ninguna flag o, en el caso de `systemPrompt`, un valor vacío (`--system-prompt=`).
+
+**Envoltorios en `cliPath`.** Todas las líneas de comandos cambian de forma. Un script envoltorio en
+`cliPath` que analice por sí mismo pares `--flag value`, para registrar, filtrar o reescribir
+argumentos, debe aceptar también `--flag=value`. Un envoltorio que reenvía sus argumentos sin cambios
+(`exec claude "$@"`) no necesita modificarse.
+
+Con la [habilitación del CLI en batch en Windows](#windows-habilitación-del-cli-en-batch-0122), la
+revisión de argumentos sigue indicando la flag cuando el valor problemático va unido a ella
+(`the value of --resume`).
 
 ### Delimitación de líneas y contrapresión (0.2.6)
 
@@ -285,6 +362,18 @@ opcional, y se interpreta como otra flag.
 Las entradas se emiten en el orden de iteración del mapa (desde la 0.2.6), así que pasa un
 `LinkedHashMap` cuando importe el orden de las flags.
 
+Los valores de `extraArgs` conservan la forma de dos argumentos para los valores ordinarios desde la
+0.2.9, cuando las opciones propias del SDK pasaron a `--flag=value` (consulta
+[Valores de opción como `--flag=value`](#valores-de-opción-como---flagvalue-029)): un argumento extra
+puede ser una flag que el CLI declara sin valor, y el CLI rechaza `--flag=value` en esos casos.
+
+Con `sandbox` definido, una entrada `"settings"` nunca se envía como flag propia (desde la 0.2.9).
+Claude Code solo lee la última flag `--settings`, así que una segunda reemplazaba antes el valor
+fusionado de los ajustes y el sandbox. En cambio, cuando la opción `settings` es null, el valor de
+la entrada ocupa su lugar y se fusiona con el sandbox; un valor en blanco cuenta como ningún
+ajuste. Cuando `settings` también está definido, la entrada se descarta. Consulta
+[Opciones de configuración → sandbox()](./feature-configuration-options.md#sandbox).
+
 ### Windows: habilitación del CLI en batch (0.1.22)
 
 Para despliegues que no pueden migrar de un `claude.cmd` instalado con npm —distribución de software
@@ -367,7 +456,7 @@ Consulta [`examples/WindowsBatchCliExample.java`](../../examples/src/main/java/e
 
 ### Inyección en `--allowedTools` mediante el nombre de una skill (0.1.22)
 
-Las tres entradas de endurecimiento anteriores tienen que ver con fronteras de *argv*: un argumento
+Las entradas de endurecimiento anteriores tienen que ver con fronteras de *argv*: un argumento
 por opción, sin shell de por medio. Esta es distinta: es una inyección **dentro del valor de un solo
 argumento**.
 

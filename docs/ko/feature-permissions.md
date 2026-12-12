@@ -139,9 +139,14 @@ record ToolPermissionContext(
     @Nullable String decisionReason,         // why this prompt was triggered (e.g. PreToolUse hook's permissionDecisionReason)
     @Nullable String title,                  // full prompt sentence ("Claude wants to read foo.txt") — use as primary prompt text
     @Nullable String displayName,            // short noun phrase ("Read file") for buttons / compact UI
-    @Nullable String description             // human-readable subtitle for the permission UI
+    @Nullable String description,            // human-readable subtitle for the permission UI
+    boolean autoModeUnchecked                // auto mode's safety check did not run for this call (since 0.2.9)
 )
 ```
+
+`autoModeUnchecked`는 권한 요청이 `auto_mode_unchecked`에 JSON `true`를 담고 있을 때만 true입니다. 문자열
+`"true"`를 포함한 그 밖의 값은 false로 읽히므로, 이 플래그는 CLI가 실제로 그렇게 말했을 때만 설정됩니다.
+[검사할 수 없는 auto 모드 호출](#검사할-수-없는-auto-모드-호출)을 참고하세요.
 
 `suggestions`는 관대하게 읽힙니다: 이 SDK 버전이 모르는 타입, 대상, 동작, 모드를 가진 제안은 요청을 실패시키지 않고
 건너뛰며(`FINE` 수준으로 기록), 리스트가 아닌 값은 빈 것으로 읽힙니다. 0.2.6 이전에는 그런 제안 하나 때문에 콜백이
@@ -157,6 +162,7 @@ record ToolPermissionContext(
 - `new ToolPermissionContext(suggestions)` — suggestions만
 - `new ToolPermissionContext(signal, suggestions)` — signal + suggestions
 - `new ToolPermissionContext(signal, suggestions, toolUseId, agentId)` — 확장 이전의 4인자 형태
+- `new ToolPermissionContext(signal, suggestions, toolUseId, agentId, blockedPath, decisionReason, title, displayName, description)` — `autoModeUnchecked` 이전의 9인자 형태. `autoModeUnchecked`는 false로 설정됩니다
 
 ```java
 .canUseTool((toolName, input, context) -> {
@@ -173,6 +179,45 @@ record ToolPermissionContext(
            : new PermissionResultDeny("user declined"));
 })
 ```
+
+## 검사할 수 없는 auto 모드 호출
+
+*0.2.9부터.* `PermissionMode.AUTO`에서는 안전성 검사가 일부 도구 호출을 결정합니다. 예를 들어 이를 누락시키는
+게이트웨이 뒤에 있어서 그 검사를 사용할 수 없으면, Claude Code는 그 검사가 필요한 호출을 거부합니다.
+`askWhenAutoModeCannotCheck(true)`를 설정하면 대신 그 호출을 `context.autoModeUnchecked()`가 설정된 상태로
+`canUseTool` 콜백에 보냅니다:
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+        .permissionMode(PermissionMode.AUTO)
+        .askWhenAutoModeCannotCheck(true)
+        .canUseTool((toolName, input, context) -> {
+            String prompt = (context.title() != null) ? context.title() : ("Allow " + toolName + "?");
+            if (context.autoModeUnchecked()) {
+                // decisionReason holds the sentence to show; it can be the
+                // tool's own reason for asking, so say that nothing checked it.
+                prompt += "\nAuto mode could not check this call.";
+                if (context.decisionReason() != null) {
+                    prompt += "\n" + context.decisionReason();
+                }
+            }
+            boolean ok = askUser(prompt);
+            return CompletableFuture.completedFuture(
+                    ok ? new PermissionResultAllow()
+                       : new PermissionResultDeny("user declined"));
+        })
+        .build();
+```
+
+- 사람이 `canUseTool`에 응답하는 경우에만 켜세요. 모든 것을 허용하는 콜백이라면 그 호출들이 아무 검사 없이
+  실행됩니다.
+- 허용은 그 호출 하나에만 적용됩니다. CLI는 함께 반환된 `updatedPermissions`를 버립니다.
+- 검사가 실패하거나 시간 초과된 경우와 auto 모드 거부 규칙에 걸린 경우에는 호출이 계속 거부됩니다.
+- `canUseTool`이 없으면 효과가 없습니다.
+- 이 옵션은 `initialize` 제어 요청으로, `true`일 때만 전송됩니다. Claude Code 2.1.339 이상이 필요하며, 이전
+  버전은 이를 무시하고 계속 호출을 거부합니다.
+
+TypeScript SDK의 `askWhenAutoModeCannotCheck`, Python SDK의 `ask_when_auto_mode_cannot_check`에 대응합니다.
 
 ## PermissionDecision (PreToolUse 훅에서)
 
@@ -195,6 +240,12 @@ new PermissionResultAllow()
 // Deny with reason
 new PermissionResultDeny("Reason for denial")
 ```
+
+Claude Code는 거부 메시지를 오류 도구 결과에 넣을 수 있는데, Messages API는 내용이 비어 있는 도구 결과를
+거부합니다. 그래서 0.2.9부터 메시지가 비어 있는(null, 빈 문자열, 또는 줄바꿈 없는 공백 같은 유니코드 공백
+구분자를 포함해 공백뿐인) 거부는 도구 이름을 채워 넣은 `Permission to use <tool> has been denied.`로
+전송됩니다. 인자 없는 `new PermissionResultDeny()`도 여기에 해당합니다. 레코드 자체는 바뀌지 않습니다.
+`message()`와 `toMap(...)`은 여전히 빈 값을 반환하며, 이 문장은 응답을 CLI에 쓸 때만 들어갑니다.
 
 ### 권한 업데이트
 

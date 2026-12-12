@@ -436,6 +436,37 @@ for (Message msg : ClaudeSDK.query(prompt, options)) {
 `DeferredToolUse` 携带 `id`、`name` 和 `input`。完整的 `ResultMessage` 结构请参见
 [消息类型](./feature-message-types.md#resultmessage)。
 
+### 恢复被延迟的调用
+
+要继续执行一个被延迟的调用，请恢复该会话。恢复时，Claude Code 会在没有新提示词的情况下重新运行被延迟的
+工具调用，而这次重新运行会通过控制协议再次询问你的 `PreToolUse` 钩子、`canUseTool` 和 SDK MCP 服务器，
+因此在它运行期间 stdin 必须保持打开。
+
+自 0.2.9 起，SDK 会让 stdin 保持打开：当提示词流在没有写出任何提示词的情况下结束，而 CLI 报告有一次运行
+正在进行时，stdin 会一直保持打开，直到该运行结束（CLI 报告 `idle`）。当 CLI 最新的 `session_state_changed`
+消息为 `running` 或 `requires_action` 时，或者在尚未收到任何此类消息时，`initialize` 响应带有
+`resumes_deferred_tool: true`、或其 `session_state` 为上述状态之一时，就视为 CLI 有一次运行正在进行。
+既没有提示词、也没有报告正在进行的运行时，stdin 会像以前一样立即关闭。
+
+Claude Code 2.1.261 及更高版本还接受 `--await-initialize`，在该标志下，CLI 期望 stdin 上的第一行是 SDK 的
+`initialize` 请求。Python SDK 会自行添加这个标志，但只针对它所捆绑的 CLI；Java SDK 不捆绑任何 CLI，也从不
+添加它，因此请通过 `extraArgs` 以裸标志的形式传入：
+
+```java
+Map<String, String> extraArgs = new HashMap<>();
+extraArgs.put("await-initialize", null);   // bare flag; Map.of cannot hold a null
+
+ClaudeAgentOptions resumeOptions = options.toBuilder()
+    .resume(sessionId)                     // the session whose call was deferred
+    .extraArgs(extraArgs)
+    .build();
+
+// No prompt: the CLI reruns the deferred call, and the hooks above decide again.
+for (Message msg : ClaudeSDK.query(Collections.emptyIterator(), resumeOptions)) {
+    // ...
+}
+```
+
 ## 消息流上的钩子生命周期事件
 
 在 `ClaudeAgentOptions` 上设置 `includeHookEvents(true)`，即可在消息流中额外接收到作为

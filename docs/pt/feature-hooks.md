@@ -472,6 +472,41 @@ for (Message msg : ClaudeSDK.query(prompt, options)) {
 `DeferredToolUse` carrega `id`, `name` e `input`. Veja [Tipos de
 mensagem](./feature-message-types.md#resultmessage) para o formato completo de `ResultMessage`.
 
+### Retomando uma chamada adiada
+
+Para seguir com uma chamada adiada, retome a sessão. Na retomada, o Claude Code executa de novo
+a chamada de ferramenta adiada sem um novo prompt, e essa nova execução consulta outra vez os seus
+hooks `PreToolUse`, o `canUseTool` e os servidores MCP do SDK, pelo protocolo de controle, então o
+stdin precisa permanecer aberto enquanto ela é executada.
+
+Desde a 0.2.9, o SDK o mantém aberto: quando um stream de prompts termina sem escrever nenhum
+prompt e o CLI informa uma execução em andamento, o stdin permanece aberto até que essa execução
+termine (o CLI informando `idle`). Considera-se que o CLI tem uma execução em andamento quando a
+sua mensagem `session_state_changed` mais recente diz `running` ou `requires_action` ou, antes de
+qualquer mensagem desse tipo ter chegado, quando a resposta do `initialize` tem
+`resumes_deferred_tool: true` ou um desses estados como seu `session_state`. Sem prompt e sem
+nenhuma execução informada, o stdin é fechado imediatamente, como antes.
+
+O Claude Code 2.1.261 e posteriores também aceitam `--await-initialize`, com a qual o CLI espera a
+requisição `initialize` do SDK como a primeira linha do stdin. O SDK Python acrescenta essa flag
+por conta própria, mas apenas para o CLI que ele empacota; o SDK Java não empacota nenhum e nunca a
+acrescenta, então passe-a via `extraArgs` como uma flag sem valor:
+
+```java
+Map<String, String> extraArgs = new HashMap<>();
+extraArgs.put("await-initialize", null);   // bare flag; Map.of cannot hold a null
+
+ClaudeAgentOptions resumeOptions = options.toBuilder()
+    .resume(sessionId)                     // the session whose call was deferred
+    .extraArgs(extraArgs)
+    .build();
+
+// No prompt: the CLI reruns the deferred call, and the hooks above decide again.
+for (Message msg : ClaudeSDK.query(Collections.emptyIterator(), resumeOptions)) {
+    // ...
+}
+```
+
 ## Eventos de ciclo de vida dos hooks no fluxo
 
 Defina `includeHookEvents(true)` em `ClaudeAgentOptions` para receber também os eventos de ciclo de

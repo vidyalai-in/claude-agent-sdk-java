@@ -21,10 +21,15 @@ var options = ClaudeAgentOptions.builder()
 
 ```java
 record StreamEvent(
-    String eventType,
-    @Nullable Object delta,
-    @Nullable Object data
-) implements Message
+    String uuid,
+    String sessionId,
+    Map<String, Object> event,                 // the raw Anthropic API stream event
+    @Nullable String parentToolUseId,
+    @Nullable String userMessageUuid,
+    @Nullable List<String> userMessageUuids
+) implements Message {
+    String eventType();  // event.get("type"), e.g. "content_block_delta"
+}
 ```
 
 ## イベントの種類
@@ -38,6 +43,18 @@ record StreamEvent(
 - `"message_start"` —— メッセージ生成の開始
 - `"message_delta"` —— メッセージのメタデータ更新
 - `"message_stop"` —— メッセージ生成の完了
+
+### 思考のストリーミング
+
+思考は、`delta` の型が `thinking_delta` である `content_block_delta` イベントとして届きます。CLI 2.1.287 以降、求めない限り思考のテキストは省かれます：`thinking_delta` イベントは引き続き届きますが、テキストは空です。要約された思考は `thinking` オプションで求めてください。現在のモデルは適応的に思考し、固定の予算（`ThinkingConfigEnabled`）ではまったく思考しないことがあるため、`IncludePartialMessagesExample` は適応的思考を使い（0.2.9 以降）、思考するかどうかをモデルに決めさせています：
+
+```java
+var options = ClaudeAgentOptions.builder()
+    .includePartialMessages(true)
+    .model("claude-sonnet-5-5")
+    .thinking(new ThinkingConfigAdaptive(ThinkingDisplay.SUMMARIZED))
+    .build();
+```
 
 ## ストリームイベントの処理
 
@@ -80,7 +97,7 @@ public class StreamingExample {
     public static void main(String[] args) {
         var options = ClaudeAgentOptions.builder()
             .includePartialMessages(true)
-            .model("claude-sonnet-4-5")
+            .model("claude-sonnet-5-5")
             .build();
 
         try (var client = ClaudeSDK.createClient(options)) {
@@ -107,7 +124,7 @@ public class StreamingExample {
                     
                     case ResultMessage result -> {
                         System.out.println("\n\nComplete!");
-                        System.out.println("Tokens: " + result.usageOutput());
+                        System.out.println("Usage: " + result.usage());
                         return;  // Done
                     }
                     
@@ -171,3 +188,4 @@ while (messages.hasNext()) {
 - [設定オプション](./feature-configuration-options.md#高度な機能) —— includePartialMessages
 - [メッセージ型](./feature-message-types.md#streamevent) —— StreamEvent の詳細
 - [ストリーミングイベントのサンプル](../../examples/src/main/java/examples/StreamingEvents.java)
+- [部分メッセージのサンプル](../../examples/src/main/java/examples/IncludePartialMessagesExample.java) —— 要約された適応的思考を伴う部分メッセージ

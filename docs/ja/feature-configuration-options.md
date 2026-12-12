@@ -158,11 +158,17 @@ Claude の振る舞いを導くカスタムシステムプロンプトを設定�
 
 | 形式 | CLI への送られ方 |
 |------|--------------------|
-| `String` | `--system-prompt <text>` |
-| `SystemPromptCustom` | `--system-prompt <prompt>`、加えて `initialize` リクエストで `snapshot` |
-| `SystemPromptPreset` | `append` が設定されていれば `--append-system-prompt <append>`。`excludeDynamicSections` と `snapshot` は `initialize` リクエストで |
-| `SystemPromptFile` | `--system-prompt-file <path>` |
-| 未設定（`null`） | `--system-prompt ""`（システムプロンプトなし） |
+| `String` | `--system-prompt=<text>` |
+| `SystemPromptCustom` | `--system-prompt=<prompt>`、加えて `initialize` リクエストで `snapshot` |
+| `SystemPromptPreset` | `append` が設定されていれば `--append-system-prompt=<append>`。`excludeDynamicSections` と `snapshot` は `initialize` リクエストで |
+| `SystemPromptFile` | `--system-prompt-file=<path>` |
+| 未設定（`null`） | `--system-prompt=`（システムプロンプトなし） |
+
+0.2.9 以降、プロンプトは 1 つの引数としてフラグにつなげて渡されるため、`-` で始まるプロンプトが CLI の
+オプションとして読まれることはありません（[トランスポート層 →
+`--flag=value` 形式のオプション値](./feature-transport-layer.md#--flagvalue-形式のオプション値029)を参照）。
+`prompt` が null の `SystemPromptCustom`、または `path` が null の `SystemPromptFile` は、そのフラグ名を
+示す `CLIConnectionException` で `connect()` を失敗させます。
 
 #### スナップショット
 
@@ -264,6 +270,14 @@ Map は `--mcp-config` に渡される前に `{"mcpServers": {...}}` として�
 .continueConversation(false) // Start fresh (default)
 ```
 
+`sessionStore` がない場合、これは `--continue` を送り、CLI は作業ディレクトリの最新のローカルセッションを
+継続します。`sessionStore` がある場合は、代わりにストアが決めます：SDK はストアの中で、サイドチェーンでは
+ない最も新しく更新されたセッションを選び、それを再開します。ストアに続行するものがない場合（セッションが
+ない、またはサイドチェーンしかない）、新しいセッションが始まります。0.2.9 以降、ストア使用時に
+`--continue` が送られることはありません。以前は CLI がそれを受け取り、cwd の最新のローカルトランスクリプト
+を継続していたため、それが別のストアのものである可能性がありました。[sessionStore()](#sessionstore) を
+参照してください。
+
 ### resume()
 
 ID を指定して特定のセッションを再開します。
@@ -304,7 +318,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 ```
 
 **バリデーションガード**（サブプロセス起動前に `IllegalArgumentException` で拒否）：
-- `continueConversation + sessionStore` には `store.implementsListSessions()` が必要です。
+- `continueConversation + sessionStore` には `store.implementsListSessions()` が必要です（`resume` も設定されている場合を除く）。続行するセッションを選ぶのは CLI ではなくストアです。[continueConversation()](#continueconversation) を参照してください。
 - `sessionStore + enableFileCheckpointing` は拒否されます — チェックポイントはローカルディスク専用です。
 
 **result はストアを待ちますが、制御呼び出しは待ちません（0.2.7 以降）。** 各 `ResultMessage` とそれ以降のすべてのメッセージは、ストアがそのターンを追記し終えるまで保留されるため、ストアにない result を目にすることはありません。その間もリーダーは読み続けるため、`interrupt()` のような制御呼び出しにはすぐに応答があり、CLI からの `canUseTool` やフックのリクエストも処理されます。そのため、前の result が届けられる前に始まったターン（先に送られたストリーミング入力のプロンプト、バックグラウンドエージェントの後続ターン）では、その `tool_use` を受け取る前にコールバックが実行されることがあります。`receiveResponse()` が戻った後に次のプロンプトを送る場合は影響を受けません。`close()` は最後のフラッシュを待ちます。それぞれの待機はバッチャーのフラッシュタイムアウト（既定では 181 秒）で上限が決まっています。[Session Store ガイド](./feature-session-store.md#フラッシュモードbatched-と-eager)を参照してください。
@@ -396,7 +410,7 @@ CLI の stdout をバッファリングする最大バイト数。
 
 **型**：
 - `ThinkingConfigAdaptive` — 適応的思考、デフォルト 32,000 トークン
-- `ThinkingConfigEnabled(int budgetTokens)` — 固定トークン予算（0 以上。`0` は `--max-thinking-tokens 0` として送られます）
+- `ThinkingConfigEnabled(int budgetTokens)` — 固定トークン予算（0 以上。`0` は `--max-thinking-tokens=0` として送られます）
 - `ThinkingConfigDisabled` — 思考トークンなし
 
 **注意**：このオプションは非推奨の `maxThinkingTokens()` より優先されます。
@@ -549,6 +563,13 @@ Windows ではネイティブの `claude.exe` だけが、しかも絶対パス�
 `~/.local/bin/claude.exe` からのみ見つかります。[トランスポート層 →
 Windows の CLI 探索](./feature-transport-layer.md#windowscli-の探索順序0121)を参照してください。
 
+**ラッパースクリプト（0.2.9 以降の破壊的変更）：** オプション値は、以前の 2 つの引数ではなく、
+1 つの `--flag=value` 引数（たとえば `--model=claude-sonnet-5`）として CLI に届きます。`cliPath` に
+置いたラッパーが `--flag value` のペアを自前で解析する場合は、`--flag=value` も受け付ける必要があります。
+`"$@"` をそのまま渡すラッパーは変更不要です。`--settings` や `--mcp-config` など、いくつかのフラグは
+2 つの引数のままです。[トランスポート層 →
+`--flag=value` 形式のオプション値](./feature-transport-layer.md#--flagvalue-形式のオプション値029)を参照してください。
+
 **Windows**：`.bat`/`.cmd` のパス（npm の `claude.cmd` シム）は拒否されます — OS がそれを `cmd.exe` 経由で実行し、`cmd.exe` がコマンドラインを再解析するためです。`claude.exe` を指すか、下記の `allowUnsafeWindowsBatchCli()` を参照してください。
 
 ### allowUnsafeWindowsBatchCli()
@@ -584,15 +605,32 @@ Windows の CLI 探索](./feature-transport-layer.md#windowscli-の探索順序0
 `sandbox()` が無い場合、値はそのまま `--settings` に渡されます。`sandbox()` も設定されている場合は、
 両者が 1 つの JSON 文字列にマージされます。`{` で始まり `}` で終わる値は JSON として解析され、それ以外は
 ファイルパスとして読み込まれます。相対パスは、`cwd()` が設定されていれば CLI と同様にそれを基準に解決され、
-UTF-8 のバイトオーダーマークは取り除かれます。これらは CLI の「フラグ設定」レイヤーに読み込まれ、ユーザーが
-制御する設定の中で最も優先度が高くなります。
+UTF-8 のバイトオーダーマークは取り除かれます。その後、サンドボックスのオプションが設定の `sandbox`
+ブロックへキーごとにマージされます（0.2.9 以降。以前はブロックを置き換えていました）。
+[settings とのマージ](#settings-とのマージ)を参照してください。これらは CLI の「フラグ設定」レイヤーに
+読み込まれ、ユーザーが制御する設定の中で最も優先度が高くなります。
+
+ほとんどのオプションと異なり、`--settings` とその値は 2 つの引数のままです。Claude Code 2.0.69 以前は
+`--settings=<value>` を無視するためです。`-` で始まるパスは、CLI がオプションとして読まないよう、
+同じファイルを指す `./<path>` として送られます（0.2.9 以降）。
+
+`sandbox()` が設定され `settings` が null のままの場合、`extraArgs` の `"settings"` エントリが代わりに
+使われ、2 つ目の `--settings` フラグとして送られることはありません。送られるとマージ済みの値を
+置き換えてしまうためです（0.2.9 以降）。[extraArgs()](#extraargs) を参照してください。
 
 設定をマージできない場合、`connect()` はサンドボックスの設定だけで CLI を起動するのではなく、
 `CLIConnectionException("Failed to load settings: ...")` で失敗します。サンドボックスの設定だけで起動すると、
 権限ルールやフックが黙って失われてしまうからです。対象となるのは、ファイルが存在しないか読めない場合、
 ディレクトリの場合、（インラインまたはファイル内の）JSON が不正な場合、オブジェクトではない JSON の場合、
 オブジェクトの後に内容が続く場合です。メッセージには JSON エラーの行と列が示されますが、秘密情報を含み
-うる設定のテキストそのものは決して引用されません。
+うる設定のテキストそのものは決して引用されません：
+
+| 問題 | メッセージ |
+|---------|---------|
+| JSON が不正、またはオブジェクトの後に内容が続く | `Failed to load settings: not valid JSON (line L, column C)` |
+| ファイルを読み取れない | `Failed to load settings: cannot read <path> (<exception class>)` |
+| ファイルとして読み取れず、`{` を含む（不正な形式のインライン JSON である可能性が高い） | `Failed to load settings: not valid JSON and not a readable file (<exception class>)` |
+| ファイルの JSON がオブジェクトではない | `Failed to load settings: <path> must contain a JSON object, got <type>` |
 
 ### addDirs()
 
@@ -668,7 +706,14 @@ Python SDK と異なり、この SDK がデフォルトの識別子を導出す�
 
 キーは先頭の `--` を**付けない**フラグ名で、`--` はトランスポートが付け加えます。`null` または空白の
 値は値なしのフラグを出力します。`-` で始まる値は、別のフラグとして解釈されないよう `--flag=value` の
-形で送られます。それ以外の値は 2 つのトークンとして送られます。
+形で送られます。それ以外の値は 2 つのトークンとして送られます。これは、0.2.9 以降すべて `--flag=value`
+として送られる SDK 自身のオプションとは異なります：追加の引数は CLI が値なしで宣言したフラグを指す
+ことがあり、CLI はそれらに対する `--flag=value` を拒否するためです。
+
+[`sandbox()`](#sandbox) が設定されている場合、`"settings"` エントリはフラグとして送られません
+（0.2.9 以降）。Claude Code は最後の `--settings` フラグしか読まないため、以前はそれがマージ済みの設定と
+サンドボックスを置き換えていました。`settings()` が null の場合、エントリの値がその代わりにサンドボックスと
+マージされます。`settings()` が設定されている場合、エントリは無視されます。
 
 0.2.6 以降、マップは `null` 値（Python SDK における値なしのフラグの書き方）を保持でき、フラグはマップの反復順で
 渡されます。`Map.of` は null を保持できず、順序も定義されていないので、どちらかが重要な場合は `LinkedHashMap`
@@ -702,10 +747,41 @@ flags.put("debug", "api");                  // --debug api, always after it
 })
 ```
 
-**シグネチャ**：
+**シグネチャ**（`ClaudeAgentOptions.CanUseTool`）：
 ```java
-BiFunction<String, Object, ToolPermissionContext, CompletableFuture<PermissionResult>>
+CompletableFuture<PermissionResult> apply(String toolName, Map<String, Object> input,
+        ToolPermissionContext context);
 ```
+
+### askWhenAutoModeCannotCheck()
+
+auto モードがチェックできないツール呼び出しについて `canUseTool` に問い合わせます（0.2.9 以降）。
+
+```java
+.permissionMode(PermissionMode.AUTO)
+.canUseTool(askAPerson)
+.askWhenAutoModeCannotCheck(true)
+```
+
+auto モードの安全性チェックが利用できない場合（たとえば、それを取り除くゲートウェイの背後）、CLI は
+そのチェックを必要とする呼び出しを拒否します。このオプションを有効にすると、代わりにそれらを
+`canUseTool` に送り、`ToolPermissionContext.autoModeUnchecked()` を `true` に設定します。そのような
+呼び出しは人間に提示してください：`decisionReason()` には表示すべき文があり、それはツール自身が確認を
+求める理由であることもあるため、何もその呼び出しをチェックしていないことも伝えてください。許可は
+その呼び出しだけに適用されるため、CLI は一緒に返された `updatedPermissions` を破棄します。
+[権限 → チェックできない auto モードの呼び出し](./feature-permissions.md#チェックできない-auto-モードの呼び出し)を参照してください。
+
+- `canUseTool` に人間が応答する場合にのみ有効にしてください：すべてを許可するコールバックでは、
+  それらの呼び出しがチェックなしで実行されてしまいます。
+- チェックが失敗またはタイムアウトした場合や、auto モードの拒否ルールに該当する場合、呼び出しは
+  拒否されたままです。
+- `canUseTool` がなければ効果はありません。
+- `initialize` 制御リクエストで送られ（CLI フラグはありません）、`true` の場合にのみ送られます。
+  Claude Code 2.1.339 以降が必要です。それより古いバージョンはこのフィールドを無視し、呼び出しを
+  拒否し続けます。
+
+TypeScript SDK の `askWhenAutoModeCannotCheck` および Python SDK の
+`ask_when_auto_mode_cannot_check` に対応します。
 
 ### stderrCallback()
 
@@ -838,6 +914,43 @@ Claude Code は通常、プロンプトテキスト中の `@/absolute/path` を�
 古い CLI は無視します。
 [Agents → サブエージェントの出力の観測](./feature-agents.md#サブエージェントの出力の観測)を参照してください。
 
+### waitForBackgroundAgents()
+
+`ClaudeSDKClient.receiveResponse()` がバックグラウンドのサブエージェントを待つようにします（0.2.9 以降）。
+
+```java
+.waitForBackgroundAgents(true)
+```
+
+デフォルトでは、`receiveResponse()` は最初の `ResultMessage` で止まります。その時点で、Claude が
+バックグラウンドで開始したサブエージェントがまだ実行中であることがあります。それが終わると、Claude は
+その結果を処理するために独自のターンを実行し、そのターンのメッセージは次の読み取りを待ちます。
+サブエージェントがまだ実行中のときにアプリが `disconnect()` を呼び出すと、サブエージェントは停止され、
+その処理は失われます。
+
+このオプションを有効にすると、`receiveResponse()` は Claude がアイドル状態を報告するまで、後続の
+ターンの `ResultMessage` オブジェクトを含めてメッセージを返し続けます。そのため応答には複数の
+`ResultMessage` オブジェクトが含まれることがあり、別のメッセージで終わることもあります。
+
+- 自分のプロンプトへの回答が届いた後に別のプロンプトを送ると、待機は早めに終わります。
+- SDK が開始を確認したバックグラウンドのサブエージェントやワークフローがまだ実行中の間は、時間制限は
+  ありません。それ以外にターン間で Claude を処理中にしているものは、新しいターンが始まらないまま
+  `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` が経過すると待機を終わらせます：ミリ秒単位で、`env()`、
+  次にプロセスの環境から読み取られ、デフォルトは 10 分、`0` で無制限です。Claude が権限リクエストへの
+  `canUseTool` コールバックの応答を待っている間、その時計は止まります。
+- バックグラウンドのシェルコマンド（`run_in_background` 付きの `Bash`）は待ちません：Claude Code は
+  それを処理中の要因として数えないためです。
+- Claude Code 2.1.284 以降が必要で、`CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0` または
+  `CLAUDE_CODE_SDK_READS_SESSION_STATE=0` が設定されている場合は効果がありません。その場合、
+  `receiveResponse()` は従来どおり最初の結果で止まります。
+- 結果とプロンプトを対応づけるため、すべてのプロンプトが `uuid` 付きで送られます（ストリーミングする
+  メッセージに自分で設定した空でない文字列の `uuid` は保持されます）。
+- `ClaudeSDK.query()` はこのオプションを無視します。このオプションはセッションの開始時に読み取られます。
+
+Python SDK の `wait_for_background_agents` に対応します。[対話的な会話 →
+バックグラウンドのサブエージェントを待つ](./feature-interactive-conversations.md#バックグラウンドのサブエージェントを待つ)を
+参照してください。
+
 ### agents()
 
 カスタムエージェントの設定を定義します。
@@ -902,46 +1015,70 @@ Claude Code は通常、プロンプトテキスト中の `@/absolute/path` を�
 
 ### sandbox()
 
-bash コマンドのサンドボックスを設定します。
+Claude Code が Bash コマンドを実行するサンドボックスを設定します。
 
-有効にすると、コマンドはファイルシステムとネットワークへのアクセスを制限したサンドボックス環境で
-実行されます。ツールレベルのファイルシステムとネットワークの制限は、引き続き権限ルール（ファイル
-システムには `Read`/`Edit`、ネットワークには `WebFetch`）で設定します。下記の `network` 設定は、
-サンドボックス化された bash コマンドに対するサンドボックス自身のネットワーク分離を設定するものです。
-サンドボックスを設定すると `settings()` の渡し方も変わります。[settings()](#settings) を参照してください。
+有効にすると、Bash コマンドは読み取り、書き込み、到達できる範囲を制限したサンドボックス内で実行されます。
+その制限を設定するのが `filesystem`、`network`、`credentials` の各コンポーネントです。これらが適用される
+のはサンドボックス化されたコマンドだけです。`Read`、`Edit`、`WebFetch` といった Claude Code 自身のツールは
+代わりに権限ルールに従い、`Read` と `Edit` のルールはサンドボックスのファイルシステムのリストにも追加
+されます。サンドボックスを設定すると `settings()` の渡し方も変わります。
+[settings とのマージ](#settings-とのマージ)を参照してください。
 
 ```java
 // Minimal: just enable sandboxing.
 .sandbox(new SandboxSettings(true))
 ```
 
-より細かく制御するには、完全なレコードを渡します。
+すべてのコンポーネントは省略可能です：`null` は未設定を意味し、JSON から除外されます。コンポーネントが
+多い場合は、位置引数のコンストラクターよりも `SandboxSettings.builder()` と
+`SandboxNetworkConfig.builder()`（0.2.9 以降）のほうが読みやすくなります：
 
 ```java
-SandboxNetworkConfig network = new SandboxNetworkConfig(
-    List.of("api.example.com", "*.npmjs.org"),  // allowedDomains
-    List.of("malicious.example.com"),           // deniedDomains (always blocked)
-    /* allowManagedDomainsOnly */ false,
-    List.of("/tmp/ssh-agent.sock"),             // allowUnixSockets
-    /* allowAllUnixSockets */ false,
-    /* allowLocalBinding */ true,
-    List.of("com.apple.PowerManagement.control"),  // allowMachLookup (macOS only)
-    /* httpProxyPort */ null,
-    /* socksProxyPort */ null);
-
-SandboxSettings sandbox = new SandboxSettings(
-    /* enabled */ true,
-    /* autoAllowBashIfSandboxed */ true,
-    /* excludedCommands */ List.of("git"),
-    /* allowUnsandboxedCommands */ null,
-    network,
-    /* ignoreViolations */ null,
-    /* enableWeakerNestedSandbox */ false);
+SandboxSettings sandbox = SandboxSettings.builder()
+    .enabled(true)
+    .autoAllowBashIfSandboxed(true)
+    .excludedCommands(List.of("git"))
+    .failIfUnavailable(true)
+    .network(SandboxNetworkConfig.builder()
+        .allowedDomains(List.of("api.example.com", "*.npmjs.org"))
+        .deniedDomains(List.of("malicious.example.com"))
+        .allowUnixSockets(List.of("/var/run/docker.sock"))
+        .allowLocalBinding(true)
+        .build())
+    .filesystem(SandboxFilesystemConfig.denyingRead(List.of("~/.ssh")))
+    .credentials(SandboxCredentialsConfig.ofEnvVars(List.of(
+        new SandboxCredentialEnvVarEntry("GITHUB_TOKEN", SandboxCredentialMode.MASK))))
+    .build();
 
 ClaudeAgentOptions options = ClaudeAgentOptions.builder()
     .sandbox(sandbox)
     .build();
 ```
+
+0.2.9 より前の位置引数のコンストラクターも引き続き動作し、新しいコンポーネントは `null` のままになります：
+`SandboxSettings` の 7 引数のコンストラクター（`enableWeakerNestedSandbox` まで）と、`SandboxNetworkConfig`
+の 9 引数（`socksProxyPort` まで）および 5 引数
+`(allowUnixSockets, allowAllUnixSockets, allowLocalBinding, httpProxyPort, socksProxyPort)`
+のコンストラクターです。以下の型はすべて `in.vidyalai.claude.sdk.types.config` にあり、JSON のキーは
+すべてコンポーネント名です。
+
+#### SandboxSettings
+
+| コンポーネント | 型 | 説明 |
+|-----------|------|-------------|
+| `enabled` | `Boolean` | Bash のサンドボックス化を有効にする（macOS と Linux のみ）。デフォルト `false` |
+| `autoAllowBashIfSandboxed` | `Boolean` | サンドボックス化されている場合に Bash コマンドを自動承認する。デフォルト `true` |
+| `excludedCommands` | `List<String>` | サンドボックスの外で実行されるコマンド。例：`git`、`docker` |
+| `allowUnsandboxedCommands` | `Boolean` | `dangerouslyDisableSandbox` によってコマンドがサンドボックスを迂回することを許可する。`false` の場合、すべてのコマンドがサンドボックス内で実行される（または `excludedCommands` に含まれる）。デフォルト `true` |
+| `network` | `SandboxNetworkConfig` | サンドボックス化されたコマンドのネットワークアクセス |
+| `ignoreViolations` | `SandboxIgnoreViolations` | 報告しない違反（下記参照） |
+| `enableWeakerNestedSandbox` | `Boolean` | 非特権の Docker 環境向けの弱いサンドボックス（Linux のみ）。セキュリティが低下する。デフォルト `false` |
+| `failIfUnavailable` | `Boolean` | `enabled` が `true` なのにサンドボックスを開始できない場合、起動時にエラーで終了する。`false` の場合は、代わりに警告を出してコマンドをサンドボックスなしで実行する。デフォルト `false`。0.2.9 以降 |
+| `filesystem` | `SandboxFilesystemConfig` | サンドボックス化されたコマンドのファイルシステムアクセス。0.2.9 以降 |
+| `credentials` | `SandboxCredentialsConfig` | サンドボックス化されたコマンドから隠す認証情報ファイルと環境変数。0.2.9 以降 |
+| `enableWeakerNetworkIsolation` | `Boolean` | macOS のみ：`trustd` サービスへのアクセスを許可する。一部のツールは独自のプロキシ経由で TLS 証明書を確認するためにこれを必要とする。セキュリティが低下する。デフォルト `false`。0.2.9 以降 |
+| `allowAppleEvents` | `Boolean` | macOS のみ：サンドボックス化されたコマンドが Apple Events を送信することを許可する。これによりサンドボックスの外で他のアプリケーションを起動できるようになる。デフォルト `false`。0.2.9 以降 |
+| `ripgrep` | `SandboxRipgrepConfig` | 独自の ripgrep コマンド。0.2.9 以降 |
 
 `ignoreViolations` は `SandboxIgnoreViolations` を受け取ります。これはコマンドパターン（すべてのコマンドには `"*"`）から
 違反テキストの部分文字列へのマップです。コマンドのテキストがパターンを含み、かつ違反のテキストがいずれかの文字列を
@@ -958,15 +1095,181 @@ SandboxIgnoreViolations.of(Map.of(
 
 0.2.4 より前の非推奨の `(file, network)` コンストラクターは、両方のリストを `"*"` の下に置きます。
 
-`SandboxNetworkConfig` のフィールド：
+#### SandboxNetworkConfig
 
-- `allowedDomains` — サンドボックス内のプロセスが到達できるドメイン。
-- `deniedDomains` — 常にブロックする上書き設定。拒否が許可に優先します。
-- `allowManagedDomainsOnly` — 管理設定で `true` のとき、管理設定の `allowedDomains` のみが有効になります。
-- `allowMachLookup` — macOS 専用の XPC/Mach サービス名。末尾のワイルドカードに対応。
-- `allowUnixSockets`、`allowAllUnixSockets`、`allowLocalBinding`、`httpProxyPort`、`socksProxyPort` — 既存のフィールド。
+| コンポーネント | 型 | 説明 |
+|-----------|------|-------------|
+| `allowedDomains` | `List<String>` | サンドボックス内のプロセスが到達できるドメイン |
+| `deniedDomains` | `List<String>` | `allowedDomains` に一致しても常にブロックされるドメイン |
+| `allowManagedDomainsOnly` | `Boolean` | 管理設定で `true` のとき、管理設定の `allowedDomains` のみが有効になる |
+| `allowUnixSockets` | `List<String>` | サンドボックス内でアクセスできる Unix ソケットのパス（例：SSH エージェント） |
+| `allowAllUnixSockets` | `Boolean` | すべての Unix ソケットを許可する（安全性が低い） |
+| `allowLocalBinding` | `Boolean` | localhost のポートへのバインドを許可する（macOS のみ） |
+| `allowMachLookup` | `List<String>` | macOS のみ：許可する XPC/Mach サービス名。末尾のワイルドカードに対応 |
+| `httpProxyPort` | `Integer` | 独自のプロキシを使う場合の HTTP プロキシのポート |
+| `socksProxyPort` | `Integer` | 独自のプロキシを使う場合の SOCKS5 プロキシのポート |
+| `strictAllowlist` | `Boolean` | `true` の場合、`allowedDomains` にないホストは確認を求めずに拒否される。サンドボックス化されたコマンドにのみ適用される。0.2.9 以降 |
+| `tlsTerminate` | `SandboxTlsTerminateConfig` | 実験的。指定した CA 証明書と鍵を使って、サンドボックスのプロキシが HTTPS リクエストの本文を見られるようにする。0.2.9 以降 |
 
-ドメイン許可リストや Mach ルックアップのフィールドを必要としない呼び出し側のために、後方互換の 5 引数コンストラクター `(allowUnixSockets, allowAllUnixSockets, allowLocalBinding, httpProxyPort, socksProxyPort)` が残されています（それらのフィールドは `null` になります）。
+`SandboxTlsTerminateConfig(caCertPath, caKeyPath)` は CA 証明書とその秘密鍵のパスを保持します。
+`new SandboxTlsTerminateConfig()` は両方を省くため、サンドボックスがセッション用の証明書を生成します。
+
+#### SandboxFilesystemConfig（0.2.9 以降）
+
+| コンポーネント | 型 | 説明 |
+|-----------|------|-------------|
+| `allowWrite` | `List<String>` | サンドボックス化されたコマンドが書き込める追加のパス。`Edit` の許可ルールのパスと結合される |
+| `denyWrite` | `List<String>` | サンドボックス化されたコマンドが書き込めないパス。`Edit` の拒否ルールのパスと結合される |
+| `denyRead` | `List<String>` | サンドボックス化されたコマンドが読み取れないパス。`Read` の拒否ルールのパスと結合される |
+| `allowRead` | `List<String>` | `denyRead` の内側で再び読み取れるようにするパス |
+| `allowManagedReadPathsOnly` | `Boolean` | 管理設定で `true` のとき、管理設定の `allowRead` のパスのみが使われる |
+| `disabled` | `Boolean` | macOS と Linux のみ：ネットワークの分離は維持したまま、ファイルシステムの分離をオフにする。これにより `denyRead`、`credentials.files` の deny エントリ、そして Claude Code がマスクできないために拒否している mask エントリも外れる。デフォルト `false` |
+
+`SandboxFilesystemConfig.denyingRead(paths)` は `denyRead` だけを設定したものを作成します。
+
+#### SandboxCredentialsConfig（0.2.9 以降）
+
+| コンポーネント | 型 | 説明 |
+|-----------|------|-------------|
+| `files` | `List<SandboxCredentialFileEntry>` | 保護する認証情報のファイルまたはディレクトリ |
+| `envVars` | `List<SandboxCredentialEnvVarEntry>` | 保護する環境変数 |
+| `allowPlaintextInject` | `Boolean` | 本物の値を平文の HTTP で送ることを許可する。デフォルト `false` |
+| `awsPairs` | `List<SandboxAwsPair>` | 標準の AWS の変数名以外を使う場合に、1 つの AWS 認証情報を構成するマスク対象の変数 |
+| `sigv4` | `SandboxSigv4Config` | プロキシが再署名できない AWS リクエストの扱い |
+
+`SandboxCredentialsConfig.ofFiles(files)` と `ofEnvVars(envVars)` は、そのリストだけを設定したものを
+作成します。
+
+認証情報のエントリは、2 つの `SandboxCredentialMode` のいずれかで保護されます：`DENY`（`"deny"`）は
+ファイルの読み取りをブロックするか、変数を未設定にします。`MASK`（`"mask"`）はサンドボックス化された
+コマンドにプレースホルダーを見せ、外へ出る際にプロキシがそれを本物の値に置き換えます。macOS と Windows
+では、ファイルに対する mask は deny と同じように動作します。
+
+`SandboxCredentialFileEntry`（`path` と `mode` は必須。`(path, mode)` コンストラクターはそれらだけを
+設定します）：
+
+| コンポーネント | 型 | 説明 |
+|-----------|------|-------------|
+| `path` | `String` | ファイルまたはディレクトリのパス。必須 |
+| `mode` | `SandboxCredentialMode` | `DENY` または `MASK`。必須 |
+| `extract` | `String` | ファイル全体をマスクする代わりに、最初のグループがマスク対象の各値を示す正規表現。mask のみ |
+| `onExtractNoMatch` | `SandboxExtractNoMatch` | 何も一致しないとき：`WARN`（デフォルト）はファイルをそのまま読み取れる状態にし、`DENY` は読み取りをブロックし、`ERROR` はサンドボックスのセットアップで停止する。mask のみ |
+| `decode` | `SandboxCredentialDecode` | JSON Web Token をマスクするには `JWT`。mask のみ |
+| `maskClaims` | `List<String>` | トークン全体の代わりにマスクするトークンのクレーム。`decode` が必要。mask のみ |
+| `maskDuplicates` | `Boolean` | ファイル内の別の場所にある各値のコピーもマスクする。mask のみ |
+| `injectHosts` | `List<String>` | 本物の値を送るホスト。mask のみ |
+
+`SandboxCredentialEnvVarEntry`（`name` と `mode` は必須。`(name, mode)` コンストラクターはそれらだけを
+設定します）：
+
+| コンポーネント | 型 | 説明 |
+|-----------|------|-------------|
+| `name` | `String` | 変数名。必須 |
+| `mode` | `SandboxCredentialMode` | `DENY` は変数を未設定にし、`MASK` はプレースホルダーを見せる。必須 |
+| `extract` | `String` | 値全体をマスクする代わりに、最初のグループがマスク対象の各値を示す正規表現。mask のみ |
+| `onExtractNoMatch` | `SandboxExtractNoMatch` | 何も一致しないとき：`WARN`（デフォルト）は変数をマスクせずに残し、`DENY` は未設定にし、`ERROR` はサンドボックスのセットアップで停止する。`decode` と併用する場合は `WARN` のみ受け付ける。mask のみ |
+| `decode` | `SandboxCredentialDecode` | JSON Web Token をマスクするには `JWT`。`extract` とは併用できない。mask のみ |
+| `maskClaims` | `List<String>` | トークン全体の代わりにマスクするトークンのクレーム。`decode` が必要。mask のみ |
+| `injectHosts` | `List<String>` | 本物の値を送るホスト。mask のみ |
+
+`SandboxAwsPair(accessKeyIdVar, secretAccessKeyVar, sessionTokenVar)` は、アクセスキー ID とシークレット
+アクセスキーを保持するマスク対象の変数（どちらも必須）と、任意でセッショントークンの変数を指定します。
+2 引数のコンストラクターはセッショントークンを省きます。
+
+`SandboxSigv4Config(streaming, presigned, sigv4a)` は、プロキシが再署名できない AWS リクエストの扱いを
+種類ごとに設定します：チャンクごとの署名を持つストリーミングアップロード、署名付き URL、SigV4A の非対称
+署名です。それぞれが `SandboxSigv4Handling` で、`DENY`（`"deny"`、デフォルト）はリクエストを拒否し、
+`PASSTHROUGH`（`"passthrough"`）は再署名せずに転送します。
+
+```java
+SandboxCredentialsConfig credentials = new SandboxCredentialsConfig(
+    List.of(new SandboxCredentialFileEntry("~/.aws/credentials", SandboxCredentialMode.DENY)),
+    List.of(new SandboxCredentialEnvVarEntry("GITHUB_TOKEN", SandboxCredentialMode.MASK)),
+    /* allowPlaintextInject */ null,
+    List.of(new SandboxAwsPair("MY_AWS_KEY_ID", "MY_AWS_SECRET")),
+    new SandboxSigv4Config(SandboxSigv4Handling.PASSTHROUGH, null, null));
+```
+
+#### SandboxRipgrepConfig（0.2.9 以降）
+
+`SandboxRipgrepConfig(command, args)`：実行する ripgrep の実行ファイル（必須）と、それに渡す引数です。
+`new SandboxRipgrepConfig(command)` は引数を渡しません。
+
+#### 列挙型
+
+各列挙型の `getValue()` はワイヤー上の値を返し（JSON のシリアライザでもあります）、`fromValue(String)` は
+値を解析し、未知の値に対しては `IllegalArgumentException` を投げます。
+
+| 列挙型 | 定数（ワイヤー上の値） |
+|------|------------------------|
+| `SandboxCredentialMode` | `DENY`（`"deny"`）、`MASK`（`"mask"`） |
+| `SandboxExtractNoMatch` | `WARN`（`"warn"`）、`DENY`（`"deny"`）、`ERROR`（`"error"`） |
+| `SandboxCredentialDecode` | `JWT`（`"jwt"`） |
+| `SandboxSigv4Handling` | `DENY`（`"deny"`）、`PASSTHROUGH`（`"passthrough"`） |
+
+`null` の必須コンポーネント（認証情報エントリの `path`、`name`、`mode`、`SandboxAwsPair` のいずれかの
+変数、`SandboxRipgrepConfig` の `command`）は、レコードの構築時にそのコンポーネント名を示す
+`NullPointerException` を投げます。
+
+#### settings とのマージ
+
+サンドボックスは `--settings` の JSON の中で、その `sandbox` キーとして CLI に届きます。
+[`settings()`](#settings) にも `sandbox` ブロックがある場合、オプションはその上にキーごとにマージされます
+（0.2.9 以降。以前はオプションがブロック全体を置き換えていたため、`filesystem.denyRead` や `credentials`
+など `settings` だけが設定していたキーが黙って失われていました）：
+
+1. オプションは、すべての `null` を除いた JSON に変換されるため、`null` のままにしたコンポーネントが
+   `settings` を上書きすることはありません。
+2. オプションが設定したキーは `settings` の値を置き換え、省いたキーは `settings` の値を保持します。
+   ネストしたオブジェクト（`network`、`filesystem`、`credentials`、`ignoreViolations` など）も同じように
+   キーごとにマージされます。
+3. 2 つのネストしたオブジェクトは、代わりに丸ごと置き換えられます：`ripgrep` と `network.tlsTerminate`
+   です。どちらも 1 つのコマンド、または 1 組の証明書と鍵を表すため、2 か所から半分ずつ混ぜると、一方の
+   コマンドや証明書がもう一方の引数や鍵と組み合わされてしまいます。
+4. 5 つのリストは置き換えではなく結合されます：`filesystem.denyRead`、`filesystem.denyWrite`、
+   `network.deniedDomains`、`credentials.files`、`credentials.envVars` です。`settings` のエントリが先、
+   続いてオプションのエントリが並び、重複する文字列は除かれます（認証情報のオブジェクトはすべて保持
+   されます）。`network.allowedDomains`、`excludedCommands`、`ignoreViolations` のエントリのリストなど、
+   オプションが設定するそれ以外のリストは `settings` のものを置き換えます。結合すると、オプションが
+   選んだ以上のものを許可、免除、または隠すことになるためです。
+5. `settings` の 2 つの値は、オプションを打ち消す場合に取り除かれます：
+   - `filesystem.disabled: true`。オプションが `filesystem` または何らかの `credentials.files` エントリを
+     設定し、`filesystem.disabled` は設定していない場合です。そうしないと、Claude Code はファイル
+     システムの分離とその拒否を無効にしてしまいます。
+   - `network.httpProxyPort` と `network.socksProxyPort`。それぞれ、オプションが
+     `network.allowedDomains`（空のリストでも）、空でない `network.deniedDomains`、または
+     `network.strictAllowlist(true)` を設定し、そのポートは設定していない場合です。そうしないと、
+     settings 独自のプロキシへの通信がそれらのリストを素通りしてしまいます。
+
+`settings` 内の `sandbox` の値が JSON オブジェクトでない場合は、空として扱われます。`settings` の
+その他のキー（`permissions`、`hooks` など）は変更されずにそのまま渡されます。
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+    .settings("""
+        {"permissions": {"allow": ["Read"]},
+         "sandbox": {"filesystem": {"denyRead": ["~/.aws"], "disabled": true},
+                     "network": {"allowedDomains": ["a.example.com"], "httpProxyPort": 8080}}}
+        """)
+    .sandbox(SandboxSettings.builder()
+        .enabled(true)
+        .network(SandboxNetworkConfig.builder()
+            .allowedDomains(List.of("b.example.com"))
+            .build())
+        .filesystem(SandboxFilesystemConfig.denyingRead(List.of("~/.ssh")))
+        .build())
+    .build();
+
+// --settings {"permissions":{"allow":["Read"]},
+//             "sandbox":{"filesystem":{"denyRead":["~/.aws","~/.ssh"]},
+//                        "network":{"allowedDomains":["b.example.com"]},
+//                        "enabled":true}}
+```
+
+`sandbox` が設定され `settings` が null の場合、`extraArgs` の `"settings"` エントリがマージ対象の設定を
+提供し（空白の値はなしとみなされます）、2 つ目の `--settings` フラグとして送られることはありません。
+以前はそれがマージ済みの値を置き換えていました。`settings` が設定されている場合、そのエントリは無視
+されます。
 
 ### plugins()
 
@@ -978,7 +1281,7 @@ SandboxIgnoreViolations.of(Map.of(
 ))
 ```
 
-各 `local` プラグインは `--plugin-dir <path>` になります。それ以外の `type` は `connect()` に `IllegalArgumentException` を投げさせます（0.2.6 以降。以前はスキップされていました）。[プラグインシステム](./feature-plugin-system.md)を参照してください。
+各 `local` プラグインは `--plugin-dir=<path>` になります。null のパスは `connect()` に `CLIConnectionException` を投げさせます（0.2.9 以降）。それ以外の `type` は `connect()` に `IllegalArgumentException` を投げさせます（0.2.6 以降。以前はスキップされていました）。[プラグインシステム](./feature-plugin-system.md)を参照してください。
 
 ### outputFormat()
 
@@ -998,7 +1301,7 @@ SandboxIgnoreViolations.of(Map.of(
 ))
 ```
 
-スキーマは `--json-schema` として送られます。シリアライズできないスキーマは、破棄されるのではなく
+スキーマは `--json-schema=<json>` として送られます。シリアライズできないスキーマは、破棄されるのではなく
 `CLIConnectionException` で `connect()` を失敗させます。
 
 ### enableFileCheckpointing()

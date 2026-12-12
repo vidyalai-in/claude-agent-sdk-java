@@ -293,6 +293,25 @@ try {
 }
 ```
 
+### Esperar a los subagentes en segundo plano
+
+Por defecto, `receiveResponse()` se detiene en el primer `ResultMessage`, aunque Claude haya lanzado un subagente en segundo plano que sigue en ejecución. Activa `waitForBackgroundAgents` para seguir leyendo los turnos que Claude ejecuta cuando ese trabajo termina, hasta que Claude informe de que está inactivo:
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+    .waitForBackgroundAgents(true)
+    .build();
+
+try (var client = ClaudeSDK.createClient(options)) {
+    client.connect("Research these three topics in parallel background agents");
+    for (Message msg : client.receiveResponse()) {   // may yield several ResultMessages
+        System.out.println(msg);
+    }
+}
+```
+
+La espera no tiene límite de tiempo mientras siga en ejecución un subagente en segundo plano cuyo inicio vio el SDK; en caso contrario, termina cuando transcurre `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (10 minutos por defecto, `0` para ninguno) entre turnos. No se espera a los comandos de shell en segundo plano. Requiere Claude Code 2.1.284 o posterior, y `ClaudeSDK.query()` la ignora. Llamar a `disconnect()` mientras el CLI sigue ocupado lo detiene pasados 5 segundos y registra una advertencia.
+
 ### Interrumpir la ejecución
 
 ```java
@@ -684,6 +703,8 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
     .build();
 ```
 
+Cuando la comprobación de seguridad del modo automático no está disponible (por ejemplo, detrás de un gateway que la descarta), el CLI rechaza las llamadas que la necesitan. Con `askWhenAutoModeCannotCheck(true)` las envía en su lugar a `canUseTool`, con `context.autoModeUnchecked()` activado. Actívalo solo si una persona responde al callback. Un `PermissionResultDeny` con un mensaje en blanco se envía como `Permission to use <tool> has been denied.`, porque la API rechaza un resultado de herramienta de error vacío.
+
 ### Modificar la entrada de la herramienta
 
 ```java
@@ -897,6 +918,18 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
     .sandbox(sandbox)
     .build();
 ```
+
+`SandboxSettings.builder()` también define qué pueden leer y escribir los comandos en el sandbox (`filesystem`), qué archivos de credenciales y variables de entorno no pueden ver (`credentials`), `failIfUnavailable` y un comando `ripgrep` personalizado:
+
+```java
+SandboxSettings sandbox = SandboxSettings.builder()
+    .enabled(true)
+    .filesystem(new SandboxFilesystemConfig(
+        null, null, List.of("~/.ssh"), null, null, null))  // denyRead
+    .build();
+```
+
+Cuando `settings` también tiene un bloque `sandbox`, la opción `sandbox` se fusiona con él clave por clave en lugar de reemplazarlo. `filesystem.denyRead`, `filesystem.denyWrite`, `network.deniedDomains`, `credentials.files` y `credentials.envVars` se combinan; las demás claves definidas en la opción prevalecen. Consulta `ClaudeAgentOptions.Builder.sandbox` para ver las reglas completas.
 
 ## Tipos de mensaje
 

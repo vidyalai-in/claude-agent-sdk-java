@@ -52,7 +52,9 @@ public class CLIConnectionException extends ClaudeSDKException {
 - Un mapa `mcpServers` o un JSON schema de `outputFormat` que no se puede serializar (`"Failed to serialize ..."`); antes de la 0.2.6 el flag se descartaba con un aviso
 - Tiempo de espera de conexión agotado
 - Problemas de red (transporte remoto)
-- `settings` que no se pueden cargar para fusionarlos con `sandbox` (`"Failed to load settings: ..."`): un archivo inexistente o ilegible, JSON no válido o JSON que no es un objeto. Consulta [settings()](./feature-configuration-options.md#settings)
+- `settings` que no se pueden cargar para fusionarlos con `sandbox` (`"Failed to load settings: ..."`): un archivo inexistente o ilegible, JSON no válido o JSON que no es un objeto. Desde la 0.2.9, el último caso indica el archivo (`"Failed to load settings: <path> must contain a JSON object, got <type>"`), y un valor que no es ni legible ni JSON válido pero contiene `{` da `"Failed to load settings: not valid JSON and not a readable file (...)"`, sin citarlo. Lo mismo se aplica a una entrada `"settings"` de `extraArgs` usada en lugar de `settings` cuando hay un sandbox definido. Consulta [settings()](./feature-configuration-options.md#settings)
+- Una opción `sandbox` que no se puede serializar (`"Failed to serialize sandbox settings: ..."`, desde la 0.2.9)
+- Un valor de opción que llega a su flag del CLI como null (desde la 0.2.9): `"The value for --system-prompt is null. Set it to a string or path, or remove the option."`. Lo lanza `connect()` antes de lanzar ningún proceso, para un `SystemPromptCustom` con un `prompt` null, un `SystemPromptFile` con un `path` null (`--system-prompt-file`) o un `SdkPluginConfig` local con una ruta null (`--plugin-dir`). Consulta [Capa de transporte → Valores de opción como `--flag=value`](./feature-transport-layer.md#valores-de-opción-como---flagvalue-029)
 - Un matcher `HookOnFailure.BLOCK` con un CLI que no informa de `hook_on_failure_supported`, o que informa de `hooks_applied: false`. Consulta [Hooks → Política de fallo](./feature-hooks.md#política-de-fallo-onfailure)
 
 ## CLINotFoundException

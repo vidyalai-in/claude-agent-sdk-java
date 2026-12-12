@@ -51,7 +51,9 @@ public class CLIConnectionException extends ClaudeSDKException {
 - 无法序列化的 `mcpServers` map 或 `outputFormat` JSON schema（`"Failed to serialize ..."`）；在 0.2.6 之前，该标志会被丢弃并给出警告
 - 连接超时
 - 网络问题（远程传输）
-- 为与 `sandbox` 合并而加载的 `settings` 无法加载（`"Failed to load settings: ..."`）：文件不存在或无法读取、JSON 无效，或 JSON 不是对象。参见 [settings()](./feature-configuration-options.md#settings)
+- 为与 `sandbox` 合并而加载的 `settings` 无法加载（`"Failed to load settings: ..."`）：文件不存在或无法读取、JSON 无效，或 JSON 不是对象。自 0.2.9 起，最后一种情况会指明文件（`"Failed to load settings: <path> must contain a JSON object, got <type>"`）；而一个既无法读取、也不是有效 JSON，但包含 `{` 的值会给出 `"Failed to load settings: not valid JSON and not a readable file (...)"`，且不会引用该值。设置了沙箱时，用来代替 `settings` 的 `extraArgs` `"settings"` 条目同样适用。参见 [settings()](./feature-configuration-options.md#settings)
+- 无法序列化的 `sandbox` 选项（`"Failed to serialize sandbox settings: ..."`，自 0.2.9 起）
+- 以 null 到达其 CLI 标志的选项取值（自 0.2.9 起）：`"The value for --system-prompt is null. Set it to a string or path, or remove the option."`。由 `connect()` 在派生任何进程之前抛出，适用于 `prompt` 为 null 的 `SystemPromptCustom`、`path` 为 null 的 `SystemPromptFile`（`--system-prompt-file`），或 path 为 null 的本地 `SdkPluginConfig`（`--plugin-dir`）。参见[传输层 → 选项值以 `--flag=value` 形式传递](./feature-transport-layer.md#选项值以---flagvalue-形式传递029)
 - 某个 `HookOnFailure.BLOCK` matcher 所在的 CLI 没有报告 `hook_on_failure_supported`，或报告了 `hooks_applied: false`。参见[钩子 → 失败策略](./feature-hooks.md#失败策略onfailure)
 
 ## CLINotFoundException

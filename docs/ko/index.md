@@ -46,6 +46,9 @@ Claude Agent SDK for Java는 Claude AI 기능을 Java 애플리케이션에 통�
   - 제어 메서드
   - 세션 관리
   - 스레드 안전성
+  - `waitForBackgroundAgents` — `receiveResponse()`가 Claude가 유휴 상태가 될 때까지 계속 읽으며 백그라운드 서브에이전트가 유발한 턴을 반환
+  - `receiveResponse()` 루프 안에서 호출한 `disconnect()`는 오류 없이 루프를 끝냄
+  - 아직 실행 중인 CLI를 중지해야 할 때 `close()`가 기록하는 경고
   - 전체 예제
 
 - **[구성 옵션](./feature-configuration-options.md)** — ClaudeAgentOptions 빌더 완전 가이드
@@ -56,6 +59,8 @@ Claude Agent SDK for Java는 Claude AI 기능을 Java 애플리케이션에 통�
   - 모델 구성
   - 환경 변수, 그리고 SDK가 직접 설정하는 환경 변수
   - `verbatimPrompts` — `@path` 확장이나 슬래시 명령 없이 프롬프트 전달
+  - 샌드박스 설정: 파일시스템 규칙, 자격 증명 주입(파일, 환경 변수, AWS 쌍, SigV4), ripgrep, TLS 종료, 엄격한 허용 목록. `SandboxSettings`와 `SandboxNetworkConfig`의 `builder()`
+  - `settings`의 `sandbox` 블록에 키 단위로 병합되는 `sandbox` 옵션
   - 훅과 콜백
   - 자주 쓰는 패턴의 전체 예제
 
@@ -67,6 +72,7 @@ Claude Agent SDK for Java는 Claude AI 기능을 Java 애플리케이션에 통�
   - ResultMessage의 DeferredToolUse, `apiErrorStatus` HTTP 상태 필드
   - ConversationResetMessage — 세션 도중 대화가 교체된 경우 (예: `/clear`)
   - 메시지 출처 — 내 턴과 세션이 주입한 턴 구별하기
+  - `waitForBackgroundAgents` 사용 시 한 번의 `receiveResponse()`에서 여러 `ResultMessage` 받기
   - 콘텐츠 블록 (Text, Thinking, ToolUse, ToolResult)
   - 패턴 매칭
   - 예제와 모범 사례
@@ -104,6 +110,7 @@ Claude Agent SDK for Java는 Claude AI 기능을 Java 애플리케이션에 통�
   - 잘라내기 재개 (`resumeSessionAt` / `resumeDropsTurn`) — 이전 지점으로 안전하게 되감기
   - SDKSessionInfo (tag, createdAt, null 허용 fileSize 포함)와 SessionMessage 타입
   - offset 기반 페이지네이션과 worktree 지원
+  - 200자를 넘는 경로를 포함해 디렉터리의 세션을 찾는 방식 (해시 접미사가 붙은 디렉터리는 그 세션들이 이 경로를 기록한 경우에만 사용)
 
 - **[Session Store](./feature-session-store.md)** — 트랜스크립트를 S3 / Postgres / Redis / 사용자 백엔드로 미러링
   - 동기 및 비동기(`CompletableFuture`) 변형을 갖춘 `SessionStore` 어댑터 프로토콜
@@ -113,7 +120,8 @@ Claude Agent SDK for Java는 Claude AI 기능을 Java 애플리케이션에 통�
   - 변경 API: `renameSessionViaStore`, `tagSessionViaStore`, `deleteSessionViaStore`, `forkSessionViaStore`
   - 로컬→저장소 재생을 위한 `importSessionToStore`, 치명적이지 않은 추가 실패를 알리는 `MirrorErrorMessage`
   - 공개된 `SessionStoreConformance` 테스트 하네스 (14개 계약, 프레임워크 비종속)
-  - 저장소에서 재개 (서브프로세스는 임시 `CLAUDE_CONFIG_DIR`를 받습니다), 트랜스크립트 미러 배처
+  - 저장소에서 재개 (서브프로세스는 임시 `CLAUDE_CONFIG_DIR`를 받고, `CLAUDE_SECURESTORAGE_CONFIG_DIR`를 통해 OS 자격 증명 저장소 로그인을 유지합니다), 트랜스크립트 미러 배처
+  - 이어갈 대화가 없는 저장소와 함께 `continueConversation`을 쓰면 새 세션을 시작 (저장소가 있으면 `--continue`는 절대 전달되지 않음)
 
 - **[Skills](./feature-skills.md)** — 메인 세션을 위한 최상위 `skills` 옵션
   - 세 가지 모드: `skillsAll()`, `skills(List)`, `skills(List.of())`
@@ -141,7 +149,7 @@ Claude Agent SDK for Java는 Claude AI 기능을 Java 애플리케이션에 통�
   - 빌더가 모델링하지 않는 출력 키를 위한 `HookOutput.Builder.extraField(...)`
   - 21가지 훅별 출력 타입 전체 (예: Stop 훅의 `additionalContext`는 모델이 계속 진행하게 함)
   - PostToolUse의 `updatedToolOutput` (모든 도구의 출력 교체)과 `updatedMCPToolOutput`
-  - `PermissionDecision.DEFER`와 ResultMessage의 `DeferredToolUse`
+  - `PermissionDecision.DEFER`와 ResultMessage의 `DeferredToolUse`. 재개된 지연 도구 호출은 훅과 `canUseTool`에 도달함
   - `includeHookEvents`와 HookEventMessage 스트림
   - 자주 쓰는 사례의 예제
 
@@ -150,10 +158,13 @@ Claude Agent SDK for Java는 Claude AI 기능을 Java 애플리케이션에 통�
   - 사용자 정의 권한 콜백 (`"ask"` 결정에서만 발동)
   - 섀도잉과 `settingSources(List.of())`로 콜백을 결정론적으로 유지하기
   - 보강된 `ToolPermissionContext` (`title`, `displayName`, `description`, `decisionReason`, `blockedPath`)
+  - `askWhenAutoModeCannotCheck`와 `ToolPermissionContext.autoModeUnchecked()` — auto 모드의 안전성 검사를 사용할 수 없을 때 그 거부를 `canUseTool`로 보냄
+  - 메시지가 비어 있는 거부는 `Permission to use <tool> has been denied.`로 전송됨
   - 경로 기반, 시간 기반, 사용자 확인 예제
 
 - **[스트리밍 이벤트](./feature-streaming-events.md)** — 실시간 부분 메시지 업데이트
   - 스트리밍 활성화
+  - 사고 스트리밍 (요약된 adaptive 사고)
   - 스트림 이벤트 처리
   - UI 통합 예제
 
@@ -162,6 +173,7 @@ Claude Agent SDK for Java는 Claude AI 기능을 Java 애플리케이션에 통�
   - 기본 구현
   - 사용자 정의 전송 예제
   - Windows 배치 스크립트 거부와 npm `claude.cmd` 배포를 위한 명시적 옵트인
+  - 하나의 `--flag=value` 인자로 전달되는 옵션 값 (`--settings`와 일부는 두 개의 인자로 유지)
 
 - **[플러그인 시스템](./feature-plugin-system.md)** — Claude Code 플러그인 로드하기
   - `SdkPluginConfig.local(path)` → `--plugin-dir`

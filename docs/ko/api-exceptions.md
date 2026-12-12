@@ -51,7 +51,9 @@ public class CLIConnectionException extends ClaudeSDKException {
 - 직렬화할 수 없는 `mcpServers` 맵이나 `outputFormat` JSON 스키마(`"Failed to serialize ..."`). 0.2.6 이전에는 경고와 함께 플래그가 빠졌습니다
 - 연결 시간 초과
 - 네트워크 문제(원격 전송)
-- `sandbox`와 병합하기 위해 불러올 수 없는 `settings`(`"Failed to load settings: ..."`): 파일이 없거나 읽을 수 없는 경우, JSON이 잘못된 경우, JSON이 객체가 아닌 경우. [settings()](./feature-configuration-options.md#settings)를 참고하세요
+- `sandbox`와 병합하기 위해 불러올 수 없는 `settings`(`"Failed to load settings: ..."`): 파일이 없거나 읽을 수 없는 경우, JSON이 잘못된 경우, JSON이 객체가 아닌 경우. 0.2.9부터 마지막 경우에는 파일을 명시하며(`"Failed to load settings: <path> must contain a JSON object, got <type>"`), 읽을 수 있는 파일도 유효한 JSON도 아니지만 `{`를 포함하는 값은 그 값을 인용하지 않고 `"Failed to load settings: not valid JSON and not a readable file (...)"`를 냅니다. 샌드박스가 설정되어 있을 때 `settings` 대신 쓰이는 `extraArgs`의 `"settings"` 항목에도 똑같이 적용됩니다. [settings()](./feature-configuration-options.md#settings)를 참고하세요
+- 직렬화할 수 없는 `sandbox` 옵션(`"Failed to serialize sandbox settings: ..."`, 0.2.9부터)
+- CLI 플래그에 null로 도달한 옵션 값(0.2.9부터): `"The value for --system-prompt is null. Set it to a string or path, or remove the option."`. 아무것도 실행하기 전에 `connect()`가 던지며, `prompt`가 null인 `SystemPromptCustom`, `path`가 null인 `SystemPromptFile`(`--system-prompt-file`), 경로가 null인 로컬 `SdkPluginConfig`(`--plugin-dir`)가 해당합니다. [전송 계층 → `--flag=value` 형태의 옵션 값](./feature-transport-layer.md#--flagvalue-형태의-옵션-값-029)을 참고하세요
 - `hook_on_failure_supported`를 보고하지 않거나 `hooks_applied: false`를 보고하는 CLI에서의 `HookOnFailure.BLOCK` matcher. [훅 → 실패 정책(`onFailure`)](./feature-hooks.md#실패-정책onfailure)을 참고하세요
 
 ## CLINotFoundException

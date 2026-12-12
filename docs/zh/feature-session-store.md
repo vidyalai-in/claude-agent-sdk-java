@@ -388,7 +388,8 @@ ForkSessionResult fork = ClaudeSDK.forkSessionViaStore(
    （其中的 `refreshToken` 会被抹去）、`.claude.json`，以及你的用户级 `settings.json` /
    `cowork_settings.json`。参见[会播种哪些内容](#会播种哪些内容)。
 4. 从存储中物化所有子 agent 的会话记录以及 `.meta.json` 附属文件（当实现了 `listSubkeys` 时）。
-5. 以 `CLAUDE_CONFIG_DIR=<temp dir>` 派生 CLI，使其像往常一样从本地磁盘恢复。
+5. 以 `CLAUDE_CONFIG_DIR=<temp dir>` 和 `--resume=<session id>` 派生 CLI，使其像往常一样从本地磁盘恢复，并设置
+   `CLAUDE_SECURESTORAGE_CONFIG_DIR`，使其保留你在操作系统凭据存储中的登录（参见[凭据存储中的登录](#凭据存储中的登录)）。
 6. 在断开连接时清理该临时目录（遇到 Windows 杀软/索引器的临时锁定会重试）。
 
 ```java
@@ -401,6 +402,16 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 
 `loadTimeoutMs` 选项（默认 60 000）为物化期间的每一次存储调用设定上限；如果适配器在这个时间窗内没有
 完成，查询会带着清晰的错误快速失败，而不是让迭代器一直挂着。
+
+### 没有可继续的内容时继续会话
+
+使用 `continueConversation` 时，由存储决定继续哪个会话。当它拿不出任何会话时 —— 因为 `listSessions()` 没有返回该项目的
+任何会话，或者它返回的每个会话都是支线会话或加载不到任何条目 —— SDK 会开始一个新会话（自 0.2.9 起）。设置了
+`sessionStore` 时，CLI 永远不会收到 `--continue`：存储中存在的会话会像上文那样以 `--resume` 传入。在 0.2.9 之前，
+这种情况下 CLI 仍会收到 `--continue`，并继续当前 cwd 下最新的本地会话记录，而该记录可能属于另一个存储，或者根本
+不属于任何存储。
+
+显式的 `resume` 优先于 `continueConversation`，而存储中没有任何条目的 `resume` 会原样传给 CLI。
 
 ### 会播种哪些内容
 
@@ -416,12 +427,14 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 | `settings.json` | `apiKeyHelper`，以及你的 `env`、`hooks` 和 `permissions` |
 | `cowork_settings.json` | 在 cowork-plugins 模式下读取的备用设置文件名 |
 
-**macOS 钥匙串。** 在 macOS 上，CLI 的默认配置把 OAuth 登录信息保存在钥匙串中，而不是 `.credentials.json` 中，而被
-重定向的 `CLAUDE_CONFIG_DIR` 会改变子进程查找的钥匙串服务名。因此，当 `CLAUDE_CONFIG_DIR`、`ANTHROPIC_API_KEY` 和
-`CLAUDE_CODE_OAUTH_TOKEN` 都未设置时（无论是在 `options.env` 还是进程环境中），SDK 会与 Python SDK 一样，使用
+**macOS 钥匙串。** 在 macOS 上，CLI 的默认配置把 OAuth 登录信息保存在钥匙串中，而不是 `.credentials.json` 中。自 0.2.9
+起，SDK 会通过 `CLAUDE_SECURESTORAGE_CONFIG_DIR` 让子进程指向该登录（参见[凭据存储中的登录](#凭据存储中的登录)），但早于
+该变量的 CLI 会忽略它：被重定向的 `CLAUDE_CONFIG_DIR` 会改变它们查找的钥匙串服务名，于是查找落空，转而使用临时的
+`.credentials.json`。对于这些 CLI，当 `CLAUDE_CONFIG_DIR`、`ANTHROPIC_API_KEY` 和 `CLAUDE_CODE_OAUTH_TOKEN` 都未设置时
+（无论是在 `options.env` 还是进程环境中），SDK 会与 Python SDK 一样，使用
 `security find-generic-password -a $USER -w -s "Claude Code-credentials"`（5 秒超时）读取登录信息，并把它写入临时的
 `.credentials.json`，其中的刷新令牌会被抹去。钥匙串中的结果优先于凭据文件。这次查找是尽力而为的：在非 macOS 系统上，
-或者当命令失败、超时或没有任何输出时，仍像以前一样使用凭据文件。
+或者当命令失败、超时或没有任何输出时，仍像以前一样使用凭据文件。在较新的 CLI 上这次复制仍会执行，只是在那里并不需要。
 
 播种 `settings.json` 比看上去更重要：除了凭据文件、macOS 钥匙串和环境变量之外，`apiKeyHelper` 是第四种
 认证机制。在 v0.1.23 之前它不会被复制，因此仅通过 `apiKeyHelper` 认证的主机，一旦从存储恢复就会以
@@ -440,6 +453,21 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 播种是尽力而为的：某个文件若因"缺失"以外的任何原因无法读取 —— 权限错误，或本该是文件的位置上是目录或
 FIFO —— 会被记录并跳过，而不是中止一次本来能成功的恢复。中途失败的复制会删除残缺的目标文件，以免子进程
 错误解析被截断的文件。
+
+### 凭据存储中的登录
+
+CLI 可以把它的 OAuth 登录保存在操作系统的凭据存储中（在 macOS 上即钥匙串），而不是 `.credentials.json` 中。该条目的名称
+取决于配置目录，因此被重定向的 `CLAUDE_CONFIG_DIR` 会让子进程去查找临时目录对应的条目，而这个条目并不存在。所以自 0.2.9
+起，SDK 还会设置 `CLAUDE_SECURESTORAGE_CONFIG_DIR`，告诉 CLI 使用哪个配置目录的凭据存储条目：
+
+1. 你在 `options.env` 中设置的 `CLAUDE_SECURESTORAGE_CONFIG_DIR` 会原样保留。
+2. 否则，如果 `options.env` 中有 `CLAUDE_CONFIG_DIR`，就使用该值（映射为 `null` 时为 `""`）。
+3. 否则，如果进程环境中已经有 `CLAUDE_SECURESTORAGE_CONFIG_DIR`，SDK 不做任何设置，由子进程继承它。
+4. 否则使用进程环境中的 `CLAUDE_CONFIG_DIR`，未设置时为 `""`。`""` 选择默认条目，即 `CLAUDE_CONFIG_DIR` 未设置时
+   CLI 所用的那个条目。
+
+`options.env` 中的值优先于继承来的值，因此继承来的变量无法选中另一个账户的登录。`SessionResume.applyMaterializedOptions`
+会与 `CLAUDE_CONFIG_DIR` 一起应用这一规则。
 
 ### 校验防护
 
@@ -625,6 +653,7 @@ SessionStoreConformance.run(WormStore::new,
 
 - `materializeResumeSession(options)` —— 主入口。
 - `applyMaterializedOptions(options, materialized)` —— 复制 options，注入 `CLAUDE_CONFIG_DIR`、设置
+  `CLAUDE_SECURESTORAGE_CONFIG_DIR`（除非你已设置它；参见[凭据存储中的登录](#凭据存储中的登录)）、设置
   `resume`、清除 `continueConversation`。
 - `buildMirrorBatcher(store, materialized, env, onError)` —— 用正确的 `projectsDir` 构造批处理器
   （默认为 `BATCHED` 刷写模式）。5 参数重载

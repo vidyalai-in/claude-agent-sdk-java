@@ -208,6 +208,12 @@ record ResultMessage(
 }
 ```
 
+`ResultMessage` 하나가 각 턴을 끝냅니다. `ClaudeSDKClient.receiveResponse()`는 보통 첫 번째 결과 뒤에
+멈추지만, `ClaudeAgentOptions.waitForBackgroundAgents(true)`(0.2.9부터)를 쓰면 Claude Code가 작업 중이라고
+보고하는 동안, 예를 들어 백그라운드 서브에이전트가 실행되는 동안 계속 읽으므로 한 응답에서 여러 개가
+나올 수 있습니다. 내 턴의 결과가 먼저 오고, 이어서 그 백그라운드 작업이 끝났을 때 Claude가 실행하는 턴마다
+하나씩 옵니다. 이들을 구별하려면 `origin`과 `userMessageUuid` / `userMessageUuids`(아래)를 사용하세요.
+
 실행이 종료성 오류 결과로 끝나면 CLI도 0이 아닌 코드로 종료하며, SDK는 이를 이 메시지와 같은 페이로드를
 담은 [`ResultException`](./api-exceptions.md#resultexception)으로 보고합니다 — 어떤 API 표면이 그것을
 드러내고 어떤 것이 그러지 않는지는 그 페이지를 참고하세요.
@@ -233,7 +239,9 @@ record ResultMessage(
   `null`과 구별됩니다.
 
 두 필드 모두 최상위 `uuid` 문자열이 있는 맵으로 보낸 메시지만 다룹니다. 일반 문자열로 전달한 프롬프트에는
-uuid가 없습니다. CLI는 이미 본 uuid를 가진 메시지를 건너뛸 수 있으므로 메시지마다 새 uuid를 쓰세요. 턴이
+uuid가 없습니다. 단, 클라이언트에 `ClaudeAgentOptions.waitForBackgroundAgents(true)`가 설정되어 있으면
+예외입니다. 0.2.9부터는 이 경우 SDK가 결과를 프롬프트와 대응시킬 수 있도록 모든 프롬프트를 `uuid`와 함께
+보내며, 메시지 맵에 비어 있지 않은 문자열 `uuid`가 이미 있으면 그것을 유지하고 없으면 새로 생성합니다. CLI는 이미 본 uuid를 가진 메시지를 건너뛸 수 있으므로 메시지마다 새 uuid를 쓰세요. 턴이
 그런 메시지를 하나도 받아들이지 않았거나 CLI가 오래된 경우 두 필드는 모두 null입니다. `userMessageUuids`는
 일부 오류 결과와 `userMessageUuid`만 보고하는 CLI에서도 null입니다. 두 필드는 오류 결과에도 채워지므로,
 프롬프트에 응답했다고 판단하기 전에 `isError`와 `terminalReason`을 확인하세요. 목록에 문자열이 아닌 항목이
@@ -603,7 +611,10 @@ if (myUuid.equals(result.userMessageUuid()) || uuids.contains(myUuid)) {
 ```
 
 `receiveMessages()`로 읽으세요. `receiveResponse()`는 첫 번째 결과에서 멈추는데, 그것이 주입된 턴의 결과일
-수 있습니다. 일반 문자열로 보낸 프롬프트에는 uuid가 없으므로, 그런 프롬프트에 대해서는 `origin`이 null이거나
+수 있습니다. `waitForBackgroundAgents(true)`를 쓰면 그 결과 이후에도 Claude Code가 유휴 상태가 될 때까지
+계속 읽으므로, `receiveResponse()` 루프에서도 이후 턴들의 결과를 볼 수 있습니다. 일반 문자열로 보낸
+프롬프트에는 대응시킬 수 있는 uuid가 없으므로(`waitForBackgroundAgents`를 쓰면 SDK가 하나를 생성하지만,
+`query(String)`는 아무것도 반환하지 않으므로 코드에서 그것을 볼 수 없습니다), 그런 프롬프트에 대해서는 `origin`이 null이거나
 `HUMAN`인지 보는 것이 최선의 추정일 뿐입니다. `MessageOriginExample`은 이런 방식으로 프롬프트를 보내고
 결과에서 그 uuid를 확인합니다.
 

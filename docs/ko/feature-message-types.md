@@ -620,6 +620,30 @@ try (var client = ClaudeSDK.createClient()) {
 
 CLI가 종료 이유를 보고하지 않으면 `null`입니다 — 오래된 CLI 버전이거나, 로컬 슬래시 명령처럼 쿼리 루프를 거치지 않은 결과일 때입니다.
 
+#### 한 응답에 담긴 여러 결과
+
+각 턴은 저마다의 `ResultMessage`로 끝나며, 기본적으로 `receiveResponse()`는 첫 번째 결과 뒤에 멈춥니다. `ClaudeAgentOptions.waitForBackgroundAgents(true)`(0.2.9부터)를 쓰면 `receiveResponse()`는 Claude Code가 작업 중이라고 보고하는 동안, 예를 들어 백그라운드 서브에이전트가 실행되는 동안 계속 읽으며, 그 작업이 끝났을 때 Claude가 실행하는 턴들을 각자의 `ResultMessage`와 함께 Claude Code가 유휴 상태가 될 때까지 반환합니다. 그러면 `receiveResponse()` 루프에서 `result()`를 읽거나 `totalCostUsd()`를 합산하는 코드는 결과가 둘 이상일 것을 예상해야 하며, `origin()`([메시지 출처](#메시지-출처) 참고)으로 백그라운드 후속 턴과 내 프롬프트가 시작한 턴을 구별할 수 있습니다:
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+        .waitForBackgroundAgents(true)
+        .build();
+
+try (ClaudeSDKClient client = new ClaudeSDKClient(options)) {
+    client.connect("Start a background agent to review the module, then summarize");
+    for (Message msg : client.receiveResponse()) {
+        if (msg instanceof ResultMessage result) {
+            MessageOrigin origin = result.origin();
+            boolean followUp = origin != null
+                    && origin.kind() == MessageOriginKind.TASK_NOTIFICATION;
+            System.out.println((followUp ? "Follow-up: " : "Result: ") + result.result());
+        }
+    }
+}
+```
+
+응답은 `ResultMessage`가 아닌 메시지로 끝날 수도 있으며, `disconnect()`는 응답을 오류 없이 일찍 끝냅니다. 대기가 언제 끝나는지는 [대화형 세션](./feature-interactive-conversations.md)을 참고하세요.
+
 ### DeferredToolUse
 
 ```java
@@ -876,7 +900,7 @@ while (messages.hasNext()) {
 }
 ```
 
-`receiveMessages()`로 읽으세요. `receiveResponse()`는 첫 번째 결과에서 멈추는데, 그것이 주입된 턴의 결과일 수 있습니다. CLI는 이미 본 uuid를 가진 메시지를 건너뛸 수 있으므로 메시지마다 새 uuid를 쓰세요. 오류 결과에도 uuid가 실리므로, 프롬프트에 응답했다고 판단하기 전에 `isError()`와 `terminalReason()`을 확인하세요. `userMessageUuids()`는 중단된 턴에서는 빈 목록이고, 오래된 CLI에서는 null입니다. 일반 문자열로 보낸 프롬프트에는 uuid가 없습니다. 그런 프롬프트에 대해서는 `origin`이 null이거나 `HUMAN`인지 보는 것이 최선의 추정일 뿐입니다. `MessageOriginExample`이 이 왕복 과정을 실행합니다. 필드 세부 사항:
+`receiveMessages()`로 읽으세요. `receiveResponse()`는 첫 번째 결과에서 멈추는데, 그것이 주입된 턴의 결과일 수 있습니다(`waitForBackgroundAgents(true)`를 쓰면 이후 결과까지 계속 읽습니다. [한 응답에 담긴 여러 결과](#한-응답에-담긴-여러-결과) 참고). CLI는 이미 본 uuid를 가진 메시지를 건너뛸 수 있으므로 메시지마다 새 uuid를 쓰세요. 오류 결과에도 uuid가 실리므로, 프롬프트에 응답했다고 판단하기 전에 `isError()`와 `terminalReason()`을 확인하세요. `userMessageUuids()`는 중단된 턴에서는 빈 목록이고, 오래된 CLI에서는 null입니다. 일반 문자열로 보낸 프롬프트에는 대응시킬 수 있는 uuid가 없습니다(0.2.9부터 `waitForBackgroundAgents(true)`를 쓰면 SDK가 모든 프롬프트에 uuid를 붙여 보내지만, 그 uuid는 SDK가 직접 생성합니다). 그런 프롬프트에 대해서는 `origin`이 null이거나 `HUMAN`인지 보는 것이 최선의 추정일 뿐입니다. `MessageOriginExample`이 이 왕복 과정을 실행합니다. 필드 세부 사항:
 [ResultMessage → userMessageUuid와 userMessageUuids](./api-message-types.md#usermessageuuid와-usermessageuuids).
 
 인식되지 않는 kind는 오류가 되는 대신 그대로 보입니다. `kind()`는 null이고 `kindValue()`가 전송된 문자열을 담으며 `isHuman()`은 false입니다 — 즉 알 수 없는 출처는 항상 "사람이 아님"으로 읽힙니다. CLI가 보낸 객체 전체는 `raw()`에 보존됩니다. 필드별 참조: [MessageOrigin](./api-message-types.md#messageorigin).

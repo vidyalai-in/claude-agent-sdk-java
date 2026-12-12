@@ -205,6 +205,8 @@ record ResultMessage(
 }
 ```
 
+每个轮次以一个 `ResultMessage` 结束。`ClaudeSDKClient.receiveResponse()` 通常在第一个之后停止，但启用 `ClaudeAgentOptions.waitForBackgroundAgents(true)`（自 0.2.9 起）后，只要 Claude Code 报告自己处于忙碌状态（例如某个后台子 agent 正在运行），它就会继续读取，因此一次响应可能产出多个：先是你这一轮的结果，然后是 Claude 在后台工作完成时运行的每个轮次各一个。可使用 `origin` 以及 `userMessageUuid` / `userMessageUuids`（见下文）来区分它们。
+
 当一次运行以终止性错误结果结束时，CLI 也会以非零状态码退出，SDK 会把它报告为携带与本消息相同负载的
 [`ResultException`](./api-exceptions.md#resultexception) —— 关于哪些 API 界面会呈现它、哪些不会，
 请参见那一页。
@@ -225,7 +227,7 @@ record ResultMessage(
 - **`userMessageUuid`** 是启动本轮的那条用户消息的 `uuid`（如果有多条消息被合并来启动本轮，则取最后一条）。在注入的轮次上，它是该轮运行期间接收的最后一条用户消息。
 - **`userMessageUuids`** 按顺序列出本轮接收的每条用户消息的 `uuid`：先是启动本轮的那些消息，然后是本轮运行期间发送的消息。CLI 最多列出 64 个，因此某个 uuid 不在一个已满的列表中，并不代表它没有被接收。在被中断的轮次上它可能为空列表，这与 `null` 是不同的。
 
-两者只涵盖以 map 形式发送、且带有顶层 `uuid` 字符串的消息；以纯字符串传入的提示词没有 uuid。每条消息都要使用新的 uuid，因为 CLI 可能会跳过 uuid 已见过的消息。当本轮没有接收任何此类消息时，以及在较旧的 CLI 上，两者均为 null；在某些错误结果上，以及在只报告 `userMessageUuid` 的 CLI 上，`userMessageUuids` 也为 null。它们在错误结果上同样会被设置，因此在认定你的提示词已得到回答之前，请先检查 `isError` 和 `terminalReason`。列表中的非字符串条目会被丢弃，而不会导致整个帧解析失败。参见[将结果与你的提示词对应起来](#将结果与你的提示词对应起来)。
+两者只涵盖以 map 形式发送、且带有顶层 `uuid` 字符串的消息；以纯字符串传入的提示词没有 uuid，除非客户端设置了 `ClaudeAgentOptions.waitForBackgroundAgents(true)`：自 0.2.9 起，此时它会为每个提示词附上 `uuid` 发送 —— 消息 map 上已有非空字符串 `uuid` 时保留它，否则生成一个 —— 以便 SDK 能把结果与提示词对应起来。每条消息都要使用新的 uuid，因为 CLI 可能会跳过 uuid 已见过的消息。当本轮没有接收任何此类消息时，以及在较旧的 CLI 上，两者均为 null；在某些错误结果上，以及在只报告 `userMessageUuid` 的 CLI 上，`userMessageUuids` 也为 null。它们在错误结果上同样会被设置，因此在认定你的提示词已得到回答之前，请先检查 `isError` 和 `terminalReason`。列表中的非字符串条目会被丢弃，而不会导致整个帧解析失败。参见[将结果与你的提示词对应起来](#将结果与你的提示词对应起来)。
 
 ### terminalReason
 
@@ -581,7 +583,9 @@ if (myUuid.equals(result.userMessageUuid()) || uuids.contains(myUuid)) {
 ```
 
 请用 `receiveMessages()` 读取：`receiveResponse()` 会在第一个结果处停止，而那个结果可能属于某个注入的轮次。
-以纯字符串发送的提示词不携带 uuid；对于这类提示词，`origin` 为 null 或 `HUMAN` 只能作为尽力而为的判断。
+启用 `waitForBackgroundAgents(true)` 时，它会越过那个结果继续读取，直到 Claude Code 空闲，因此 `receiveResponse()`
+循环也能看到后续轮次的结果。以纯字符串发送的提示词不携带你可以用来匹配的 uuid（启用 `waitForBackgroundAgents`
+时 SDK 会生成一个，但 `query(String)` 不返回任何内容，所以你的代码永远看不到它）；对于这类提示词，`origin` 为 null 或 `HUMAN` 只能作为尽力而为的判断。
 `MessageOriginExample` 以这种方式发送一个提示词，并在结果上检查它的 uuid。
 
 `origin` 为 null 表示 CLI 未标注该消息的来源。通过 `ClaudeSDK.query()` 或

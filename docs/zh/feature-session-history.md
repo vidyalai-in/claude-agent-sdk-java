@@ -170,7 +170,18 @@ List<SDKSessionInfo> recent = ClaudeSDK.listSessions(
 );
 ```
 
-`includeWorktrees = true` 会运行 `git worktree list`，并包含该仓库所有 worktree 中的会话。项目目录按其确切名称与 worktree 匹配，因此 `/root/project` 不会拾取 `/root/project-foo` 的会话。只有当路径长到 CLI 会截断目录名并追加哈希时，才会使用前缀匹配。
+`includeWorktrees = true` 会运行 `git worktree list`，并包含该仓库所有 worktree 中的会话。该目录本身以及每个 worktree 都会以与查找单个会话相同的方式解析到项目目录（参见[如何查找某个目录的会话](#如何查找某个目录的会话)），因此 `/root/project` 不会拾取 `/root/project-foo` 的会话，并且列表返回的每个会话也都可以被读取、重命名、打标签和删除。从两条路径到达的同一项目目录只读取一次。
+
+### 如何查找某个目录的会话
+
+CLI 把一个目录的会话存放在 `~/.claude/projects/<sanitized path>/` 下，其中 sanitized path 是规范路径中除 `A-Z`、`a-z` 和 `0-9` 之外的每个字符都替换为 `-` 后的结果。当这个名称超过 200 个字符时，CLI 会保留前 200 个字符，并追加 `-` 加上完整路径的哈希。
+
+SDK 会计算出同样的名称，并在该目录存在时使用它。对于清理后不超过 200 个字符的路径，目录不存在就意味着该路径没有会话。对于更长的路径，哈希可能与 CLI 计算的不同（较旧的 CLI 构建使用了不同的哈希函数），因此 SDK 会转而查看名称以相同的 200 字符前缀加 `-` 开头的目录。两个长路径可能共享这个前缀，所以自 0.2.9 起，只有当某个候选目录中至少有一个会话记录了此路径时，才会使用它：
+
+- 文件最后 64 KB 内最后一个顶层 `relocated` 条目的 `relocatedCwd`（CLI 的 `/cd` 会写入这样一个条目，并在更早的条目上保留旧的 `cwd`），否则
+- 文件中第一个顶层 `cwd`。
+
+路径以完整的清理后形式进行比较，在 Windows 上不区分大小写。只有顶层字段才算数：嵌套在条目中的工具输入或结果可能带有自己的 `cwd` 键。没有记录路径的候选目录不会匹配；没有任何候选匹配时，该目录就没有会话。候选目录按名称排序后依次尝试。在 0.2.9 之前，会直接采用第一个带有该前缀的目录，因此 `listSessions`、`getSessionInfo`、`getSessionMessages`、子 agent 读取方法、`renameSession`、`tagSession`、`deleteSession` 和 `forkSession` 在给定目录时，可能会读取或修改某个兄弟项目的会话。现在它们都以这种方式解析该目录及其每个 worktree。
 
 ### 带偏移量的分页
 

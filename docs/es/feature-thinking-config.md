@@ -39,7 +39,7 @@ ThinkingConfig es una interfaz sellada con tres variantes:
 ### ThinkingConfigAdaptive
 
 Usa razonamiento adaptativo: el sistema determina automáticamente cuánto razonar. Pasa
-`--thinking adaptive` al CLI.
+`--thinking=adaptive` al CLI.
 
 ```java
 // Default — no display override
@@ -56,7 +56,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 **Parámetros**:
 - `display` (opcional, puede ser `null`): consulta [Visualización del
   razonamiento](#visualización-del-razonamiento) más abajo. Cuando se define, se reenvía como
-  `--thinking-display <value>`.
+  `--thinking-display=<value>`.
 
 **Mejor para**:
 - Tareas de razonamiento complejo
@@ -67,8 +67,8 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 ### ThinkingConfigEnabled
 
 Habilita el razonamiento con un presupuesto de tokens concreto. Pasa
-`--max-thinking-tokens <budgetTokens>` al CLI. Cuando `display` está definido, pasa además
-`--thinking-display <value>`.
+`--max-thinking-tokens=<budgetTokens>` al CLI. Cuando `display` está definido, pasa además
+`--thinking-display=<value>`.
 
 ```java
 // Default — no display override
@@ -83,7 +83,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 ```
 
 **Parámetros**:
-- `budgetTokens` (int): máximo de tokens de razonamiento (cero o más). Desde la 0.2.6 se acepta `0`, que se envía como `--max-thinking-tokens 0`, igual que lo envía el SDK de Python
+- `budgetTokens` (int): máximo de tokens de razonamiento (cero o más). Desde la 0.2.6 se acepta `0`, que se envía como `--max-thinking-tokens=0`, igual que lo envía el SDK de Python
 - `display` (opcional, puede ser `null`): consulta [Visualización del
   razonamiento](#visualización-del-razonamiento) más abajo
 
@@ -97,7 +97,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 
 ### ThinkingConfigDisabled
 
-Desactiva por completo el razonamiento extendido. Pasa `--thinking disabled` al CLI.
+Desactiva por completo el razonamiento extendido. Pasa `--thinking=disabled` al CLI.
 
 ```java
 ThinkingConfig config = new ThinkingConfigDisabled();
@@ -116,7 +116,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 ## Visualización del razonamiento
 
 `ThinkingDisplay` controla si el modelo devuelve el texto del razonamiento o solo bloques de firma.
-Se reenvía al CLI como `--thinking-display <value>`.
+Se reenvía al CLI como `--thinking-display=<value>`.
 
 ```java
 public enum ThinkingDisplay {
@@ -273,12 +273,14 @@ try (var client = ClaudeSDK.createClient(options)) {
 
     client.sendMessage("Help me debug this algorithm");
     for (Message msg : client.receiveResponse()) {
-        switch (msg) {
-            case ThinkingBlock thinking ->
-                System.out.println("Thinking: " + thinking.thinking());
-            case AssistantMessage assistant ->
-                System.out.println("Response: " + assistant.getTextContent());
-            default -> {}
+        if (msg instanceof AssistantMessage assistant) {
+            for (ContentBlock block : assistant.content()) {
+                if (block instanceof ThinkingBlock thinking) {
+                    System.out.println("Thinking: " + thinking.thinking());
+                } else if (block instanceof TextBlock text) {
+                    System.out.println("Response: " + text.text());
+                }
+            }
         }
     }
 
@@ -438,7 +440,7 @@ public record ThinkingConfigAdaptive(@Nullable ThinkingDisplay display) implemen
 }
 ```
 
-Flags del CLI: `--thinking adaptive` (siempre); `--thinking-display <value>` (cuando
+Flags del CLI: `--thinking=adaptive` (siempre); `--thinking-display=<value>` (cuando
 `display != null`).
 
 ### El record ThinkingConfigEnabled
@@ -458,7 +460,7 @@ public record ThinkingConfigEnabled(
 
 **Lanza**: `IllegalArgumentException` si `budgetTokens < 0`
 
-Flags del CLI: `--max-thinking-tokens <budgetTokens>` (siempre); `--thinking-display <value>`
+Flags del CLI: `--max-thinking-tokens=<budgetTokens>` (siempre); `--thinking-display=<value>`
 (cuando `display != null`).
 
 ### El record ThinkingConfigDisabled
@@ -467,7 +469,9 @@ Flags del CLI: `--max-thinking-tokens <budgetTokens>` (siempre); `--thinking-dis
 public record ThinkingConfigDisabled() implements ThinkingConfig
 ```
 
-Flag del CLI: `--thinking disabled`. `--thinking-display` nunca se emite para la variante disabled.
+Flag del CLI: `--thinking=disabled`. `--thinking-display` nunca se emite para la variante disabled.
+
+Desde la 0.2.9, cada flag y su valor van al CLI como un único argumento (`--thinking=adaptive`), no como dos (`--thinking`, `adaptive`). Consulta [Capa de transporte → Valores de opción como `--flag=value`](./feature-transport-layer.md#valores-de-opción-como---flagvalue-029).
 
 ### El enum ThinkingDisplay
 

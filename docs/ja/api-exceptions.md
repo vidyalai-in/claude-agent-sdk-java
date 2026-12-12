@@ -52,7 +52,9 @@ public class CLIConnectionException extends ClaudeSDKException {
 - シリアライズできない `mcpServers` マップまたは `outputFormat` の JSON スキーマ（`"Failed to serialize ..."`）。0.2.6 より前は、警告を出してフラグを落としていました
 - 接続のタイムアウト
 - ネットワークの問題（リモートトランスポート）
-- `sandbox` とのマージのために `settings` を読み込めない（`"Failed to load settings: ..."`）：ファイルが存在しない、読み取れない、JSON が不正、またはオブジェクトではない JSON。[settings()](./feature-configuration-options.md#settings) を参照してください
+- `sandbox` とのマージのために `settings` を読み込めない（`"Failed to load settings: ..."`）：ファイルが存在しない、読み取れない、JSON が不正、またはオブジェクトではない JSON。0.2.9 以降、最後のケースではファイル名が示され（`"Failed to load settings: <path> must contain a JSON object, got <type>"`）、読み取り可能なファイルでも有効な JSON でもないが `{` を含む値は、その値を引用せずに `"Failed to load settings: not valid JSON and not a readable file (...)"` となります。サンドボックスが設定されているときに `settings` の代わりに使われる `extraArgs` の `"settings"` エントリにも同じことが当てはまります。[settings()](./feature-configuration-options.md#settings) を参照してください
+- シリアライズできない `sandbox` オプション（`"Failed to serialize sandbox settings: ..."`、0.2.9 以降）
+- CLI フラグに null として届いたオプション値（0.2.9 以降）：`"The value for --system-prompt is null. Set it to a string or path, or remove the option."`。`prompt` が null の `SystemPromptCustom`、`path` が null の `SystemPromptFile`（`--system-prompt-file`）、パスが null のローカル `SdkPluginConfig`（`--plugin-dir`）に対して、何かを起動する前に `connect()` が送出します。[トランスポート層 → `--flag=value` 形式のオプション値](./feature-transport-layer.md#--flagvalue-形式のオプション値029)を参照してください
 - `HookOnFailure.BLOCK` のマッチャーがあるのに、CLI が `hook_on_failure_supported` を報告しない、または `hooks_applied: false` を報告する。[フック → 失敗ポリシー](./feature-hooks.md#失敗ポリシーonfailure)を参照してください
 
 ## CLINotFoundException

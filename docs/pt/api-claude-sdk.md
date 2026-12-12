@@ -72,6 +72,12 @@ da *última* mensagem tenha terminado (veja [Quando a consulta retorna](#quando-
 Com `verbatimPrompts(true)`, cada mensagem é escrita com `client_composed: true`, em uma cópia;
 seus maps não são modificados.
 
+Um stream vazio é a forma de retomar uma sessão cuja chamada de ferramenta um hook adiou:
+desde a 0.2.9, quando o stream termina sem um prompt mas o CLI informa uma execução em
+andamento (como a chamada adiada que ele executa de novo na retomada), o stdin permanece aberto
+até que essa execução termine, para que os seus hooks e o `canUseTool` sejam consultados sobre a
+chamada. Veja [Hooks → Retomando uma chamada adiada](./feature-hooks.md#retomando-uma-chamada-adiada).
+
 ### query(..., Transport transport)
 
 ```java
@@ -100,6 +106,17 @@ desperta —, então o SDK mantém o stdin aberto até que a execução termine:
 - ou, enquanto o CLI continuar informando `running`, depois que
   `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (padrão de 10 minutos, `0` = sem limite) se passar
   sem um novo turno.
+
+Com um stream de prompts vazio e qualquer um desses configurado, o stdin fecha imediatamente,
+a menos que o CLI informe uma execução em andamento; nesse caso, qualquer `idle` encerra a
+espera, com ou sem resultado (desde a 0.2.9).
+
+`ClaudeAgentOptions.waitForBackgroundAgents` não tem efeito aqui: ela altera apenas
+`ClaudeSDKClient.receiveResponse()`. Ler um `query(...)` até o fim é o que permite que os
+subagentes em segundo plano terminem. Se o Claude Code ainda estiver em execução quando o SDK
+precisar fechá-lo (5 segundos depois de o stdin ser fechado), por exemplo porque a consulta foi
+interrompida, ele é encerrado e, desde a 0.2.9, um `WARNING` é registrado no log informando que
+trabalho não concluído foi perdido.
 
 Veja [Arquitetura → Ciclo de vida do stdin](./architecture.md#ciclo-de-vida-do-stdin-e-o-fim-de-uma-execução)
 e [Agentes → Subagentes em segundo plano e callbacks](./feature-agents.md#subagentes-em-segundo-plano-e-callbacks).
@@ -131,8 +148,8 @@ configurou é um desfecho esperado, não uma falha. Quando você quiser a carga 
 causa, que é uma [`ResultException`](./api-exceptions.md#resultexception).
 
 As APIs de streaming em [`ClaudeSDKClient`](./api-claude-sdk-client.md) nunca precisaram dessa
-exceção: elas entregam cada mensagem conforme chega, e `receiveResponse()` para no `ResultMessage` —
-verifique o `isError()` e o `subtype()` dele diretamente. Veja
+exceção: elas entregam cada mensagem conforme chega, e `receiveResponse()` para no `ResultMessage` (ou,
+com `waitForBackgroundAgents(true)`, pode entregar vários) — verifique o `isError()` e o `subtype()` dele diretamente. Veja
 [Exceções](./api-exceptions.md#queryfailedexception).
 
 ## Métodos de conveniência

@@ -38,7 +38,7 @@ ThinkingConfig는 세 가지 변형을 가진 sealed 인터페이스입니다:
 ### ThinkingConfigAdaptive
 
 얼마나 사고할지를 시스템이 자동으로 정하는 적응형 사고를 사용합니다. CLI에
-`--thinking adaptive`를 전달합니다.
+`--thinking=adaptive`를 전달합니다.
 
 ```java
 // Default — no display override
@@ -54,7 +54,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 
 **매개변수**:
 - `display`(선택, `null` 가능) — 아래 [사고 표시](#사고-표시)를 참고하세요. 설정하면
-  `--thinking-display <value>`로 전달됩니다.
+  `--thinking-display=<value>`로 전달됩니다.
 
 **적합한 경우**:
 - 복잡한 추론 작업
@@ -64,8 +64,8 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 
 ### ThinkingConfigEnabled
 
-특정 토큰 예산으로 사고를 활성화합니다. CLI에 `--max-thinking-tokens <budgetTokens>`를 전달합니다.
-`display`가 설정되면 `--thinking-display <value>`도 전달합니다.
+특정 토큰 예산으로 사고를 활성화합니다. CLI에 `--max-thinking-tokens=<budgetTokens>`를 전달합니다.
+`display`가 설정되면 `--thinking-display=<value>`도 전달합니다.
 
 ```java
 // Default — no display override
@@ -80,7 +80,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 ```
 
 **매개변수**:
-- `budgetTokens`(int) — 최대 사고 토큰 수(0 이상). 0.2.6부터는 `0`도 받으며, Python SDK와 마찬가지로 `--max-thinking-tokens 0`으로 전송합니다
+- `budgetTokens`(int) — 최대 사고 토큰 수(0 이상). 0.2.6부터는 `0`도 받으며, Python SDK와 마찬가지로 `--max-thinking-tokens=0`으로 전송합니다
 - `display`(선택, `null` 가능) — 아래 [사고 표시](#사고-표시)를 참고하세요
 
 **던짐**: `budgetTokens < 0`이면 `IllegalArgumentException`
@@ -93,7 +93,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 
 ### ThinkingConfigDisabled
 
-확장 사고를 완전히 끕니다. CLI에 `--thinking disabled`를 전달합니다.
+확장 사고를 완전히 끕니다. CLI에 `--thinking=disabled`를 전달합니다.
 
 ```java
 ThinkingConfig config = new ThinkingConfigDisabled();
@@ -112,7 +112,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 ## 사고 표시
 
 `ThinkingDisplay`는 모델이 사고 텍스트를 반환할지, 서명 블록만 반환할지를 제어합니다. CLI에는
-`--thinking-display <value>`로 전달됩니다.
+`--thinking-display=<value>`로 전달됩니다.
 
 ```java
 public enum ThinkingDisplay {
@@ -266,12 +266,14 @@ try (var client = ClaudeSDK.createClient(options)) {
 
     client.sendMessage("Help me debug this algorithm");
     for (Message msg : client.receiveResponse()) {
-        switch (msg) {
-            case ThinkingBlock thinking ->
-                System.out.println("Thinking: " + thinking.thinking());
-            case AssistantMessage assistant ->
-                System.out.println("Response: " + assistant.getTextContent());
-            default -> {}
+        if (msg instanceof AssistantMessage assistant) {
+            for (ContentBlock block : assistant.content()) {
+                if (block instanceof ThinkingBlock thinking) {
+                    System.out.println("Thinking: " + thinking.thinking());
+                } else if (block instanceof TextBlock text) {
+                    System.out.println("Response: " + text.text());
+                }
+            }
         }
     }
 
@@ -431,7 +433,7 @@ public record ThinkingConfigAdaptive(@Nullable ThinkingDisplay display) implemen
 }
 ```
 
-CLI 플래그: `--thinking adaptive`(항상), `--thinking-display <value>`(`display != null`일 때).
+CLI 플래그: `--thinking=adaptive`(항상), `--thinking-display=<value>`(`display != null`일 때).
 
 ### ThinkingConfigEnabled 레코드
 
@@ -450,7 +452,7 @@ public record ThinkingConfigEnabled(
 
 **던짐**: `budgetTokens < 0`이면 `IllegalArgumentException`
 
-CLI 플래그: `--max-thinking-tokens <budgetTokens>`(항상), `--thinking-display <value>`
+CLI 플래그: `--max-thinking-tokens=<budgetTokens>`(항상), `--thinking-display=<value>`
 (`display != null`일 때).
 
 ### ThinkingConfigDisabled 레코드
@@ -459,7 +461,9 @@ CLI 플래그: `--max-thinking-tokens <budgetTokens>`(항상), `--thinking-displ
 public record ThinkingConfigDisabled() implements ThinkingConfig
 ```
 
-CLI 플래그: `--thinking disabled`. disabled 변형에서는 `--thinking-display`가 절대 나가지 않습니다.
+CLI 플래그: `--thinking=disabled`. disabled 변형에서는 `--thinking-display`가 절대 나가지 않습니다.
+
+0.2.9부터 각 플래그와 그 값은 두 개의 인자(`--thinking`, `adaptive`)가 아니라 하나의 인자(`--thinking=adaptive`)로 CLI에 전달됩니다. [전송 계층 → `--flag=value` 형태의 옵션 값](./feature-transport-layer.md#--flagvalue-형태의-옵션-값-029)을 참고하세요.
 
 ### ThinkingDisplay 열거형
 

@@ -614,6 +614,30 @@ try (var client = ClaudeSDK.createClient()) {
 
 É `null` quando o CLI não reportou um motivo terminal — versões antigas do CLI, ou um resultado que contornou o laço da consulta, como um comando de barra local.
 
+#### Vários resultados em uma única resposta
+
+Cada turno termina em seu próprio `ResultMessage`, e por padrão `receiveResponse()` para após o primeiro. Com `ClaudeAgentOptions.waitForBackgroundAgents(true)` (desde a 0.2.9), `receiveResponse()` continua lendo enquanto o Claude Code informa que está ocupado, por exemplo enquanto um subagente em segundo plano é executado, e entrega os turnos que o Claude executa quando esse trabalho termina, cada um com seu próprio `ResultMessage`, até o Claude Code ficar ocioso. O código que lê `result()` ou soma `totalCostUsd()` num loop de `receiveResponse()` deve então esperar mais de um, e pode usar `origin()` (veja [Origem da mensagem](#origem-da-mensagem)) para distinguir um turno de continuação em segundo plano do turno que o seu prompt iniciou:
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+        .waitForBackgroundAgents(true)
+        .build();
+
+try (ClaudeSDKClient client = new ClaudeSDKClient(options)) {
+    client.connect("Start a background agent to review the module, then summarize");
+    for (Message msg : client.receiveResponse()) {
+        if (msg instanceof ResultMessage result) {
+            MessageOrigin origin = result.origin();
+            boolean followUp = origin != null
+                    && origin.kind() == MessageOriginKind.TASK_NOTIFICATION;
+            System.out.println((followUp ? "Follow-up: " : "Result: ") + result.result());
+        }
+    }
+}
+```
+
+A resposta também pode terminar em uma mensagem que não seja um `ResultMessage`, e `disconnect()` a encerra mais cedo e sem erro. Veja [Conversas interativas](./feature-interactive-conversations.md) para saber quando a espera termina.
+
 ### DeferredToolUse
 
 ```java
@@ -870,7 +894,7 @@ while (messages.hasNext()) {
 }
 ```
 
-Leia com `receiveMessages()`: `receiveResponse()` para no primeiro resultado, que pode ser o de um turno injetado. Use um uuid novo para cada mensagem, pois o CLI pode ignorar uma cujo uuid já tenha visto. Resultados de erro também carregam o uuid, então verifique `isError()` e `terminalReason()` antes de considerar o prompt respondido. `userMessageUuids()` é uma lista vazia em um turno interrompido e null em CLIs mais antigos. Prompts enviados como string simples não têm uuid; para eles, um `origin` null ou `HUMAN` é apenas uma aproximação. `MessageOriginExample` executa esse ciclo completo. Detalhes dos campos: [ResultMessage → userMessageUuid e userMessageUuids](./api-message-types.md#usermessageuuid-e-usermessageuuids).
+Leia com `receiveMessages()`: `receiveResponse()` para no primeiro resultado, que pode ser o de um turno injetado (com `waitForBackgroundAgents(true)` ele continua lendo até os resultados posteriores; veja [Vários resultados em uma única resposta](#vários-resultados-em-uma-única-resposta)). Use um uuid novo para cada mensagem, pois o CLI pode ignorar uma cujo uuid já tenha visto. Resultados de erro também carregam o uuid, então verifique `isError()` e `terminalReason()` antes de considerar o prompt respondido. `userMessageUuids()` é uma lista vazia em um turno interrompido e null em CLIs mais antigos. Prompts enviados como string simples não têm um uuid que você possa associar (com `waitForBackgroundAgents(true)` o SDK envia todo prompt com um desde a 0.2.9, mas o gera ele mesmo); para eles, um `origin` null ou `HUMAN` é apenas uma aproximação. `MessageOriginExample` executa esse ciclo completo. Detalhes dos campos: [ResultMessage → userMessageUuid e userMessageUuids](./api-message-types.md#usermessageuuid-e-usermessageuuids).
 
 Kinds não reconhecidos permanecem visíveis em vez de virarem erros: `kind()` é null enquanto `kindValue()` guarda a string do protocolo, e `isHuman()` é false — ou seja, uma atribuição desconhecida sempre se lê como "não humana". O objeto completo do CLI fica em `raw()`. Referência campo a campo: [MessageOrigin](./api-message-types.md#messageorigin).
 

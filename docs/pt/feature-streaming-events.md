@@ -21,10 +21,15 @@ var options = ClaudeAgentOptions.builder()
 
 ```java
 record StreamEvent(
-    String eventType,
-    @Nullable Object delta,
-    @Nullable Object data
-) implements Message
+    String uuid,
+    String sessionId,
+    Map<String, Object> event,                 // the raw Anthropic API stream event
+    @Nullable String parentToolUseId,
+    @Nullable String userMessageUuid,
+    @Nullable List<String> userMessageUuids
+) implements Message {
+    String eventType();  // event.get("type"), e.g. "content_block_delta"
+}
 ```
 
 ## Tipos de evento
@@ -38,6 +43,18 @@ record StreamEvent(
 - `"message_start"` — começa a geração da mensagem
 - `"message_delta"` — atualização dos metadados da mensagem
 - `"message_stop"` — geração da mensagem concluída
+
+### Streaming de raciocínio
+
+O raciocínio chega como eventos `content_block_delta` cujo `delta` tem o tipo `thinking_delta`. Desde o CLI 2.1.287, o texto do raciocínio fica de fora a menos que você o peça: os eventos `thinking_delta` continuam chegando, mas com o texto vazio. Peça o raciocínio resumido pela opção `thinking`. Os modelos atuais raciocinam de forma adaptativa, e um orçamento fixo (`ThinkingConfigEnabled`) pode resultar em nenhum raciocínio, então o `IncludePartialMessagesExample` usa raciocínio adaptativo (desde a 0.2.9) e deixa o modelo decidir se vai raciocinar:
+
+```java
+var options = ClaudeAgentOptions.builder()
+    .includePartialMessages(true)
+    .model("claude-sonnet-5-5")
+    .thinking(new ThinkingConfigAdaptive(ThinkingDisplay.SUMMARIZED))
+    .build();
+```
 
 ## Processando eventos de stream
 
@@ -80,7 +97,7 @@ public class StreamingExample {
     public static void main(String[] args) {
         var options = ClaudeAgentOptions.builder()
             .includePartialMessages(true)
-            .model("claude-sonnet-4-5")
+            .model("claude-sonnet-5-5")
             .build();
 
         try (var client = ClaudeSDK.createClient(options)) {
@@ -107,7 +124,7 @@ public class StreamingExample {
                     
                     case ResultMessage result -> {
                         System.out.println("\n\nComplete!");
-                        System.out.println("Tokens: " + result.usageOutput());
+                        System.out.println("Usage: " + result.usage());
                         return;  // Done
                     }
                     
@@ -171,3 +188,4 @@ while (messages.hasNext()) {
 - [Opções de configuração](./feature-configuration-options.md#recursos-avançados) — includePartialMessages
 - [Tipos de mensagem](./feature-message-types.md#streamevent) — detalhes de StreamEvent
 - [Exemplo de eventos de streaming](../../examples/src/main/java/examples/StreamingEvents.java)
+- [Exemplo de mensagens parciais](../../examples/src/main/java/examples/IncludePartialMessagesExample.java) — mensagens parciais com raciocínio adaptativo resumido

@@ -72,6 +72,12 @@ servidores MCP del SDK configurados, el stdin permanece abierto hasta que termin
 `verbatimPrompts(true)`, cada mensaje se escribe con `client_composed: true` sobre una copia; tus
 mapas no se modifican.
 
+Un flujo vacío es la forma de reanudar una sesión cuya llamada a herramienta aplazó un hook: desde la
+0.2.9, cuando el flujo termina sin ningún prompt pero el CLI informa de una ejecución en curso (como la
+llamada aplazada que vuelve a ejecutar al reanudar), el stdin permanece abierto hasta que termina esa
+ejecución, de modo que se consulta a tus hooks y a `canUseTool` sobre la llamada. Consulta
+[Hooks → Reanudar una llamada aplazada](./feature-hooks.md#reanudar-una-llamada-aplazada).
+
 ### query(..., Transport transport)
 
 ```java
@@ -100,6 +106,16 @@ terminado—, así que el SDK mantiene el stdin abierto hasta que termina la eje
 - o, mientras el CLI siga informando `running`, cuando transcurre
   `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (por defecto 10 minutos, `0` = sin límite) sin ningún turno
   nuevo.
+
+Con un flujo de prompts vacío y cualquiera de ellos configurado, el stdin se cierra de inmediato salvo
+que el CLI informe de una ejecución en curso; en ese caso, cualquier `idle` termina la espera, haya
+resultado o no (desde la 0.2.9).
+
+`ClaudeAgentOptions.waitForBackgroundAgents` no tiene efecto aquí: solo cambia
+`ClaudeSDKClient.receiveResponse()`. Leer un `query(...)` hasta el final es lo que permite que los
+subagentes en segundo plano terminen. Si Claude Code sigue en ejecución cuando el SDK tiene que
+cerrarlo (5 segundos después de cerrar el stdin), por ejemplo porque se interrumpió la consulta, se
+detiene y, desde la 0.2.9, se registra un `WARNING` que indica que se perdió trabajo sin terminar.
 
 Consulta [Arquitectura → Ciclo de vida del stdin](./architecture.md#ciclo-de-vida-del-stdin-y-el-final-de-una-ejecución)
 y [Agentes → Subagentes en segundo plano y callbacks](./feature-agents.md#subagentes-en-segundo-plano-y-callbacks).
@@ -132,7 +148,7 @@ que es una [`ResultException`](./api-exceptions.md#resultexception).
 
 Las API de streaming de [`ClaudeSDKClient`](./api-claude-sdk-client.md) nunca necesitaron esta
 excepción: entregan cada mensaje según llega, y `receiveResponse()` se detiene en el
-`ResultMessage`; comprueba directamente su `isError()` y su `subtype()`. Consulta
+`ResultMessage` (o, con `waitForBackgroundAgents(true)`, puede entregar varios); comprueba directamente su `isError()` y su `subtype()`. Consulta
 [Excepciones](./api-exceptions.md#queryfailedexception).
 
 ## Métodos de conveniencia

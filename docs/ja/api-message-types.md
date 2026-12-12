@@ -209,6 +209,13 @@ record ResultMessage(
 }
 ```
 
+各ターンは 1 つの `ResultMessage` で終わります。`ClaudeSDKClient.receiveResponse()` は通常、最初の
+`ResultMessage` の後で止まりますが、`ClaudeAgentOptions.waitForBackgroundAgents(true)`（0.2.9 以降）を
+指定すると、Claude Code が処理中であると報告している間（たとえばバックグラウンドのサブエージェントの
+実行中）は読み続けるため、1 つの応答が複数の結果を返すことがあります：自分のターンの結果、続いて
+そのバックグラウンド処理が終わったときに Claude が実行する各ターンの結果です。それらを見分けるには
+`origin` と `userMessageUuid` / `userMessageUuids`（下記）を使ってください。
+
 実行が終端のエラー結果で終わると CLI も非ゼロで終了し、SDK はそれを、このメッセージと同じペイロードを
 持つ [`ResultException`](./api-exceptions.md#resultexception) として報告します —— どの API 面がそれを
 現し、どれが現さないかについてはそのページを参照してください。
@@ -235,7 +242,10 @@ record ResultMessage(
   なることがあり、これは `null` とは区別されます。
 
 どちらも、トップレベルの `uuid` 文字列を持つ map として送られたメッセージだけを対象とします。プレーンな
-文字列として渡したプロンプトには uuid がありません。CLI はすでに見た uuid のメッセージを読み飛ばす
+文字列として渡したプロンプトには uuid がありません。ただし、クライアントに
+`ClaudeAgentOptions.waitForBackgroundAgents(true)` が設定されている場合は例外です：0.2.9 以降、SDK が
+結果とプロンプトを対応づけられるよう、すべてのプロンプトを `uuid` 付きで送ります。メッセージ map に
+すでに空でない文字列の `uuid` があればそれを保持し、なければ生成します。CLI はすでに見た uuid のメッセージを読み飛ばす
 ことがあるため、メッセージごとに新しい uuid を使ってください。そのようなメッセージをターンが取り込まな
 かった場合と古い CLI では、どちらも null です。`userMessageUuids` は、一部のエラー結果や
 `userMessageUuid` しか報告しない CLI でも null になります。エラー結果にも設定されるので、自分の
@@ -612,8 +622,11 @@ if (myUuid.equals(result.userMessageUuid()) || uuids.contains(myUuid)) {
 ```
 
 `receiveMessages()` で読んでください：`receiveResponse()` は最初の結果で止まり、それが差し込まれた
-ターンの結果である可能性があります。プレーンな文字列として送ったプロンプトには uuid が付きません。
-その場合、`origin` が null または `HUMAN` であることはベストエフォートの目安にすぎません。
+ターンの結果である可能性があります。`waitForBackgroundAgents(true)` の場合は、Claude Code が
+アイドルになるまでその結果を越えて読み続けるため、`receiveResponse()` ループでも後続のターンの結果が
+見えます。プレーンな文字列として送ったプロンプトには、照合に使える uuid が付きません
+（`waitForBackgroundAgents` の場合は SDK が生成しますが、`query(String)` は何も返さないため、
+コードからそれを見ることはありません）。その場合、`origin` が null または `HUMAN` であることはベストエフォートの目安にすぎません。
 `MessageOriginExample` はこの方法でプロンプトを送り、結果にその uuid があるかを確認します。
 
 `origin` が null なら、CLI がそのメッセージに出所を付与しなかったということです。`ClaudeSDK.query()`

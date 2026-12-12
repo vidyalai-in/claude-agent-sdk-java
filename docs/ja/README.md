@@ -301,6 +301,25 @@ try {
 }
 ```
 
+### バックグラウンドのサブエージェントを待つ
+
+デフォルトでは、Claude がバックグラウンドで開始したサブエージェントがまだ実行中であっても、`receiveResponse()` は最初の `ResultMessage` で停止します。`waitForBackgroundAgents` を有効にすると、その処理が終わったときに Claude が実行するターンも、Claude がアイドル状態を報告するまで読み続けます：
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+    .waitForBackgroundAgents(true)
+    .build();
+
+try (var client = ClaudeSDK.createClient(options)) {
+    client.connect("Research these three topics in parallel background agents");
+    for (Message msg : client.receiveResponse()) {   // may yield several ResultMessages
+        System.out.println(msg);
+    }
+}
+```
+
+SDK が開始を確認したバックグラウンドのサブエージェントがまだ実行中である間、待機に時間制限はありません。それ以外の場合は、ターンの間に `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`（デフォルトは 10 分、`0` で無制限）が経過した時点で待機が終わります。バックグラウンドのシェルコマンドは待機の対象外です。Claude Code 2.1.284 以降が必要で、`ClaudeSDK.query()` はこのオプションを無視します。CLI がまだ処理中のときに `disconnect()` を呼び出すと、5 秒後に CLI を停止し、警告をログに出力します。
+
 ### 実行の中断
 
 ```java
@@ -692,6 +711,8 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
     .build();
 ```
 
+auto モードの安全性チェックが利用できない環境（たとえば、それを取り除くゲートウェイの背後）では、CLI はそのチェックを必要とする呼び出しを拒否します。`askWhenAutoModeCannotCheck(true)` を指定すると、代わりにそれらを `canUseTool` に送り、`context.autoModeUnchecked()` を設定します。コールバックに人間が応答する場合にのみ有効にしてください。メッセージが空の `PermissionResultDeny` は、API が空のエラーツール結果を拒否するため、`Permission to use <tool> has been denied.` として送信されます。
+
 ### ツール入力の変更
 
 ```java
@@ -904,6 +925,18 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
     .sandbox(sandbox)
     .build();
 ```
+
+`SandboxSettings.builder()` では、サンドボックス化されたコマンドが読み書きできる範囲（`filesystem`）、参照できない認証情報ファイルと環境変数（`credentials`）、`failIfUnavailable`、独自の `ripgrep` コマンドも設定できます：
+
+```java
+SandboxSettings sandbox = SandboxSettings.builder()
+    .enabled(true)
+    .filesystem(new SandboxFilesystemConfig(
+        null, null, List.of("~/.ssh"), null, null, null))  // denyRead
+    .build();
+```
+
+`settings` にも `sandbox` ブロックがある場合、`sandbox` オプションはそれを置き換えるのではなく、キーごとにマージされます。`filesystem.denyRead`、`filesystem.denyWrite`、`network.deniedDomains`、`credentials.files`、`credentials.envVars` は結合され、それ以外のキーはオプションで設定した値が優先されます。完全なルールは `ClaudeAgentOptions.Builder.sandbox` を参照してください。
 
 ## メッセージ型
 

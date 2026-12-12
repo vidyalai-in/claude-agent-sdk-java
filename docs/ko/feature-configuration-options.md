@@ -158,11 +158,16 @@ Claude의 동작을 안내하는 사용자 정의 시스템 프롬프트를 설�
 
 | 형식 | CLI에 전달되는 방식 |
 |------|--------------------|
-| `String` | `--system-prompt <text>` |
-| `SystemPromptCustom` | `--system-prompt <prompt>`, 그리고 `initialize` 요청의 `snapshot` |
-| `SystemPromptPreset` | `append`가 설정되면 `--append-system-prompt <append>`, `initialize` 요청의 `excludeDynamicSections`와 `snapshot` |
-| `SystemPromptFile` | `--system-prompt-file <path>` |
-| 설정 안 함(`null`) | `--system-prompt ""` (시스템 프롬프트 없음) |
+| `String` | `--system-prompt=<text>` |
+| `SystemPromptCustom` | `--system-prompt=<prompt>`, 그리고 `initialize` 요청의 `snapshot` |
+| `SystemPromptPreset` | `append`가 설정되면 `--append-system-prompt=<append>`, `initialize` 요청의 `excludeDynamicSections`와 `snapshot` |
+| `SystemPromptFile` | `--system-prompt-file=<path>` |
+| 설정 안 함(`null`) | `--system-prompt=` (시스템 프롬프트 없음) |
+
+0.2.9부터 프롬프트는 하나의 인자로 플래그에 붙으므로, `-`로 시작하는 프롬프트가 CLI 옵션으로 읽히는 일이
+없습니다([전송 계층 → `--flag=value` 형태의 옵션 값](./feature-transport-layer.md#--flagvalue-형태의-옵션-값-029) 참고).
+`prompt`가 null인 `SystemPromptCustom`이나 `path`가 null인 `SystemPromptFile`은 그 플래그를 명시한
+`CLIConnectionException`으로 `connect()`를 실패시킵니다.
 
 #### 스냅샷
 
@@ -265,6 +270,13 @@ JSON 문자열은 손대지 않고 그대로 전달되므로, JSON 문자열도 
 .continueConversation(false) // Start fresh (default)
 ```
 
+`sessionStore`가 없으면 `--continue`를 보내고, CLI가 작업 디렉터리의 가장 최근 로컬 세션을 이어갑니다.
+`sessionStore`가 있으면 대신 저장소가 정합니다. SDK는 저장소에서 곁가지가 아닌 가장 최근에 수정된 세션을 골라
+재개합니다. 저장소에 이어갈 것이 없으면(세션이 없거나 곁가지만 있으면) 새 세션이 시작됩니다. 0.2.9부터
+저장소가 있으면 `--continue`는 절대 전송되지 않습니다. 이전에는 CLI가 여전히 이를 받아 cwd의 가장 최근 로컬
+트랜스크립트를 이어갔는데, 그것은 다른 저장소에 속한 것일 수 있었습니다. [sessionStore()](#sessionstore)를
+참고하세요.
+
 ### resume()
 
 ID로 특정 세션을 재개합니다.
@@ -305,7 +317,7 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 ```
 
 **검증 가드**(서브프로세스를 띄우기 전에 `IllegalArgumentException`으로 거부):
-- `continueConversation + sessionStore`에는 `store.implementsListSessions()`가 필요합니다.
+- `continueConversation + sessionStore`에는 `store.implementsListSessions()`가 필요합니다(`resume`도 설정한 경우는 제외). 이어갈 세션은 CLI가 아니라 저장소가 고릅니다. [continueConversation()](#continueconversation)을 참고하세요.
 - `sessionStore + enableFileCheckpointing`은 거부됩니다 — 체크포인트는 로컬 디스크 전용입니다.
 
 **결과는 저장소를 기다리지만 제어 호출은 기다리지 않습니다(0.2.7부터).** 각 `ResultMessage`와 그 뒤의 모든 메시지는 저장소가 그 턴을 추가할 때까지 보류되므로, 저장소에 없는 결과를 보게 되는 일은 없습니다. 그동안에도 리더는 계속 읽으므로 `interrupt()` 같은 제어 호출은 즉시 응답을 받고, CLI의 `canUseTool` 및 훅 요청도 처리됩니다. 따라서 이전 결과가 전달되기 전에 시작된 턴(미리 보낸 스트리밍 입력 프롬프트, 백그라운드 에이전트의 후속 턴)은 그 턴의 `tool_use`를 받기 전에 콜백이 실행될 수 있습니다. `receiveResponse()`가 반환된 뒤에 다음 프롬프트를 보내는 경우에는 영향이 없습니다. `close()`는 마지막 플러시를 기다립니다. 각 대기는 배처의 플러시 타임아웃(기본 181초)으로 제한됩니다. [Session Store 가이드](./feature-session-store.md#플러시-모드-batched-대-eager)를 참고하세요.
@@ -397,7 +409,7 @@ CLI의 stdout을 버퍼링할 최대 바이트 수입니다.
 
 **타입**:
 - `ThinkingConfigAdaptive` — 적응형 사고, 기본 32,000 토큰
-- `ThinkingConfigEnabled(int budgetTokens)` — 고정 토큰 예산(0 이상. `0`은 `--max-thinking-tokens 0`으로 전송됩니다)
+- `ThinkingConfigEnabled(int budgetTokens)` — 고정 토큰 예산(0 이상. `0`은 `--max-thinking-tokens=0`으로 전송됩니다)
 - `ThinkingConfigDisabled` — 사고 토큰 없음
 
 **참고**: 이 옵션은 더 이상 권장하지 않는 `maxThinkingTokens()`보다 우선합니다.
@@ -549,6 +561,12 @@ Windows에서는 네이티브 `claude.exe`만 찾으며, 그것도 절대 경로
 `~/.local/bin/claude.exe`를 확인합니다. [전송 계층 → Windows CLI 탐색](./feature-transport-layer.md#windows-cli-탐색-순서-0121)을
 참고하세요.
 
+**래퍼 스크립트(0.2.9부터 호환성이 깨지는 변경):** 옵션 값은 이전처럼 두 개의 인자가 아니라 하나의
+`--flag=value` 인자로 CLI에 도달합니다(예: `--model=claude-sonnet-5`). `--flag value` 쌍을 직접 파싱하는
+`cliPath`의 래퍼는 `--flag=value`도 받아들여야 하며, `"$@"`를 그대로 넘기는 래퍼는 바꿀 필요가 없습니다.
+`--settings`와 `--mcp-config`를 비롯한 몇몇 플래그는 두 개의 인자를 유지합니다. [전송 계층 → `--flag=value`
+형태의 옵션 값](./feature-transport-layer.md#--flagvalue-형태의-옵션-값-029)을 참고하세요.
+
 **Windows**: `.bat`/`.cmd` 경로(npm의 `claude.cmd` 심)는 거부됩니다 — OS가 이를 `cmd.exe`로 실행하고, `cmd.exe`가 명령줄을 다시 파싱하기 때문입니다. `claude.exe`를 가리키거나 아래의 `allowUnsafeWindowsBatchCli()`를 참고하세요.
 
 ### allowUnsafeWindowsBatchCli()
@@ -584,15 +602,32 @@ Windows에서는 네이티브 `claude.exe`만 찾으며, 그것도 절대 경로
 `sandbox()`가 없으면 값은 `--settings`에 그대로 전달됩니다. `sandbox()`도 설정되어 있으면 두 값이
 하나의 JSON 문자열로 병합됩니다: `{`로 시작하고 `}`로 끝나는 값은 JSON으로 파싱되고, 그 밖의 값은
 파일 경로로 읽힙니다. 상대 경로는 `cwd()`가 설정되어 있으면 CLI와 마찬가지로 그 디렉터리를 기준으로
-해석되며, UTF-8 바이트 순서 표시(BOM)는 제거됩니다. 이 설정은 CLI의 "플래그 설정(flag settings)" 계층으로
-로드되며, 사용자가 제어하는 설정 중 우선순위가 가장 높습니다.
+해석되며, UTF-8 바이트 순서 표시(BOM)는 제거됩니다. 그런 다음 샌드박스 옵션이 설정의 `sandbox` 블록에 키
+단위로 병합됩니다(0.2.9부터. 이전에는 블록을 대체했습니다). [settings와 병합하기](#settings와-병합하기)를
+참고하세요. 이 설정은 CLI의 "플래그 설정(flag settings)" 계층으로 로드되며, 사용자가 제어하는 설정 중
+우선순위가 가장 높습니다.
+
+대부분의 옵션과 달리 `--settings`와 그 값은 두 개의 인자로 유지됩니다. Claude Code 2.0.69 이하는
+`--settings=<value>`를 무시하기 때문입니다. `-`로 시작하는 경로는 같은 파일을 가리키는 `./<path>`로
+전송되므로(0.2.9부터) CLI가 그것을 옵션으로 읽을 수 없습니다.
+
+`sandbox()`가 설정되어 있고 `settings`가 null이면, `extraArgs`의 `"settings"` 항목이 그 자리에 쓰이며, 병합된
+값을 대체하게 될 두 번째 `--settings` 플래그로 전송되는 일은 없습니다(0.2.9부터).
+[extraArgs()](#extraargs)를 참고하세요.
 
 설정을 병합할 수 없으면 `connect()`는 샌드박스 설정만으로 CLI를 실행하는 대신
 `CLIConnectionException("Failed to load settings: ...")`으로 실패합니다. 샌드박스 설정만으로 실행하면
 권한 규칙과 훅이 소리 없이 빠지기 때문입니다. 파일이 없거나 읽을 수 없는 경우, 디렉터리인 경우, (인라인이든
 파일이든) JSON이 잘못된 경우, JSON이 객체가 아닌 경우, 객체 뒤에 내용이 더 있는 경우가 모두 해당합니다.
 메시지에는 JSON 오류의 줄과 열이 담기지만, 비밀 정보가 들어 있을 수 있는 설정 텍스트는 결코 인용하지
-않습니다.
+않습니다:
+
+| 문제 | 메시지 |
+|---------|---------|
+| 잘못된 JSON, 또는 객체 뒤에 내용이 더 있음 | `Failed to load settings: not valid JSON (line L, column C)` |
+| 파일을 읽을 수 없음 | `Failed to load settings: cannot read <path> (<exception class>)` |
+| 파일로 읽을 수 없고 `{`를 포함함(잘못된 인라인 JSON일 가능성) | `Failed to load settings: not valid JSON and not a readable file (<exception class>)` |
+| 파일이 객체가 아닌 JSON을 담고 있음 | `Failed to load settings: <path> must contain a JSON object, got <type>` |
 
 ### addDirs()
 
@@ -667,7 +702,14 @@ Python SDK와 달리 이 SDK는 기본 식별자를 결코 유도하지 않습�
 
 키는 앞의 `--`를 **뺀** 플래그 이름이며, `--`는 전송 계층이 붙입니다. 값이 `null`이거나 비어
 있으면 값 없는 플래그로 내보냅니다. `-`로 시작하는 값은 별도의 플래그로 파싱되지 않도록
-`--flag=value` 형태로 보내고, 그 밖의 값은 두 개의 토큰으로 보냅니다.
+`--flag=value` 형태로 보내고, 그 밖의 값은 두 개의 토큰으로 보냅니다. 이는 0.2.9부터 모두 `--flag=value`로
+전송되는 SDK 자체 옵션과 다릅니다. 추가 인자는 CLI가 값 없이 선언한 플래그를 가리킬 수 있고, CLI는 그런
+플래그에 대한 `--flag=value`를 거부하기 때문입니다.
+
+[`sandbox()`](#sandbox)가 설정되어 있으면 `"settings"` 항목은 플래그로 전송되지 않습니다(0.2.9부터). Claude
+Code는 마지막 `--settings` 플래그만 읽으므로, 이전에는 그것이 병합된 설정과 샌드박스를 대체했습니다.
+`settings()`가 null이면 그 항목의 값이 그 자리에서 샌드박스와 병합되고, `settings()`가 설정되어 있으면 그
+항목은 무시됩니다.
 
 0.2.6부터 맵에 `null` 값(Python SDK에서 값 없는 플래그를 표기하는 방식)을 넣을 수 있으며, 플래그는 맵의 순회
 순서대로 전달됩니다. `Map.of`는 null을 담을 수 없고 순서가 정해져 있지 않으므로, 둘 중 하나라도 중요하면
@@ -701,10 +743,37 @@ flags.put("debug", "api");                  // --debug api, always after it
 })
 ```
 
-**시그니처**:
+**시그니처**(`ClaudeAgentOptions.CanUseTool`):
 ```java
-BiFunction<String, Object, ToolPermissionContext, CompletableFuture<PermissionResult>>
+CompletableFuture<PermissionResult> apply(String toolName, Map<String, Object> input,
+        ToolPermissionContext context);
 ```
+
+### askWhenAutoModeCannotCheck()
+
+auto 모드가 검사할 수 없는 도구 호출에 대해 `canUseTool`에 묻습니다(0.2.9부터).
+
+```java
+.permissionMode(PermissionMode.AUTO)
+.canUseTool(askAPerson)
+.askWhenAutoModeCannotCheck(true)
+```
+
+auto 모드의 안전성 검사를 사용할 수 없는 경우(예: 이를 누락시키는 게이트웨이 뒤에 있을 때) CLI는 그 검사가
+필요한 호출을 거부합니다. 이 옵션을 켜면 대신 그 호출을 `ToolPermissionContext.autoModeUnchecked()`가 `true`로
+설정된 상태로 `canUseTool`에 보냅니다. 그런 호출은 사람에게 보여 주세요. `decisionReason()`에 보여 줄 문장이
+담겨 있는데, 그것은 도구 자신이 묻는 이유일 수 있으므로 아무것도 그 호출을 검사하지 않았다는 사실도 함께
+알리세요. 허용은 그 호출에만 적용되므로, CLI는 함께 반환된 `updatedPermissions`를 버립니다.
+[권한 → 검사할 수 없는 auto 모드 호출](./feature-permissions.md#검사할-수-없는-auto-모드-호출)을 참고하세요.
+
+- 사람이 `canUseTool`에 응답하는 경우에만 켜세요. 모든 것을 허용하는 콜백이라면 그 호출들이 아무 검사 없이
+  실행됩니다.
+- 검사가 실패하거나 시간 초과된 경우와 auto 모드 거부 규칙에 걸린 경우에는 호출이 계속 거부됩니다.
+- `canUseTool`이 없으면 효과가 없습니다.
+- `initialize` 제어 요청으로(CLI 플래그 없음) `true`일 때만 전송됩니다. Claude Code 2.1.339 이상이 필요하며,
+  이전 버전은 이 필드를 무시하고 계속 호출을 거부합니다.
+
+TypeScript SDK의 `askWhenAutoModeCannotCheck`, Python SDK의 `ask_when_auto_mode_cannot_check`에 대응합니다.
 
 ### stderrCallback()
 
@@ -834,6 +903,41 @@ Claude Code는 보통 프롬프트 텍스트 안의 `@/absolute/path`를 그 파
 오래된 CLI는 무시합니다.
 [Agents → 서브에이전트 출력 관찰하기](./feature-agents.md#서브에이전트-출력-관찰하기)를 참고하세요.
 
+### waitForBackgroundAgents()
+
+`ClaudeSDKClient.receiveResponse()`가 백그라운드 서브에이전트를 기다리게 합니다(0.2.9부터).
+
+```java
+.waitForBackgroundAgents(true)
+```
+
+기본적으로 `receiveResponse()`는 첫 번째 `ResultMessage`에서 멈춥니다. Claude가 백그라운드에서 시작한
+서브에이전트는 그때도 아직 실행 중일 수 있습니다. 서브에이전트가 끝나면 Claude는 그 결과를 처리하기 위해 자체
+턴을 실행하고, 그 턴의 메시지는 다음 읽기를 기다립니다. 서브에이전트가 아직 실행 중일 때 앱이 `disconnect()`를
+호출하면 서브에이전트는 중지되고 그 작업은 사라집니다.
+
+이 옵션을 켜면 `receiveResponse()`는 그 이후 턴들의 `ResultMessage` 객체를 포함해, Claude가 유휴 상태라고
+보고할 때까지 메시지를 계속 반환합니다. 그러면 응답에 `ResultMessage` 객체가 여러 개 담길 수 있고, 다른
+메시지로 끝날 수도 있습니다.
+
+- 내 프롬프트에 대한 응답이 도착한 뒤 다른 프롬프트를 보내면 대기가 일찍 끝납니다.
+- SDK가 시작을 확인한 백그라운드 서브에이전트나 워크플로가 아직 실행 중인 동안에는 시간 제한이 없습니다. 그
+  밖에 턴 사이에 Claude를 바쁘게 하는 것은 새 턴이 시작되지 않은 채 `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`가
+  지나면 대기를 끝냅니다. 값은 밀리초이며 `env()`에서, 그다음 프로세스 환경에서 읽습니다. 기본값은 10분이고
+  `0`이면 제한이 없습니다. Claude가 권한 요청에 대한 `canUseTool` 콜백의 응답을 기다리는 동안에는 그 시계가
+  멈춥니다.
+- 백그라운드 셸 명령(`run_in_background`를 쓴 `Bash`)은 기다리지 않습니다. Claude Code는 그것을 작업 중인
+  상태로 치지 않습니다.
+- Claude Code 2.1.284 이상이 필요하며, `CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0`이나
+  `CLAUDE_CODE_SDK_READS_SESSION_STATE=0`이 설정되어 있으면 효과가 없습니다. 그 경우 `receiveResponse()`는
+  이전처럼 첫 번째 결과에서 멈춥니다.
+- 결과를 프롬프트와 대응시키기 위해 모든 프롬프트는 `uuid`와 함께 전송됩니다(스트리밍 메시지에 직접 설정한
+  비어 있지 않은 문자열 `uuid`는 유지됩니다).
+- `ClaudeSDK.query()`는 이 옵션을 무시합니다. 옵션은 세션이 시작될 때 읽힙니다.
+
+Python SDK의 `wait_for_background_agents`를 따른 것입니다. [대화형 세션 → 백그라운드 서브에이전트
+기다리기](./feature-interactive-conversations.md#백그라운드-서브에이전트-기다리기)를 참고하세요.
+
 ### agents()
 
 사용자 정의 에이전트 구성을 정의합니다.
@@ -898,46 +1002,69 @@ Claude Code는 보통 프롬프트 텍스트 안의 `@/absolute/path`를 그 파
 
 ### sandbox()
 
-bash 명령의 샌드박싱을 설정합니다.
+Claude Code가 Bash 명령을 실행하는 샌드박스를 설정합니다.
 
-활성화하면 명령이 파일 시스템과 네트워크 접근이 제한된 샌드박스 환경에서 실행됩니다. 도구 수준의
-파일 시스템 및 네트워크 제한은 여전히 권한 규칙으로 설정합니다(파일 시스템은 `Read`/`Edit`, 네트워크는
-`WebFetch`). 아래의 `network` 설정은 샌드박스 안에서 실행되는 bash 명령에 대한 샌드박스 자체의 네트워크
-격리를 구성합니다. 샌드박스를 설정하면 `settings()`가 전달되는 방식도 달라집니다.
-[settings()](#settings)를 참고하세요.
+활성화하면 Bash 명령은 읽고, 쓰고, 접근할 수 있는 대상을 제한하는 샌드박스 안에서 실행되며, `filesystem`,
+`network`, `credentials` 구성 요소가 그 제한을 정합니다. 이 제한은 샌드박스된 명령에만 적용됩니다. `Read`,
+`Edit`, `WebFetch` 같은 Claude Code 자체 도구는 대신 권한 규칙을 따르며, `Read`와 `Edit` 규칙은 샌드박스의
+파일 시스템 목록에도 추가됩니다. 샌드박스를 설정하면 `settings()`가 전달되는 방식도 달라집니다.
+[settings와 병합하기](#settings와-병합하기)를 참고하세요.
 
 ```java
 // Minimal: just enable sandboxing.
 .sandbox(new SandboxSettings(true))
 ```
 
-더 세밀하게 제어하려면 전체 레코드를 넘기세요.
+모든 구성 요소는 선택 사항입니다. `null`이면 설정하지 않은 것이며 JSON에서도 빠집니다. 구성 요소가 많을 때는
+위치 기반 생성자보다 `SandboxSettings.builder()`와 `SandboxNetworkConfig.builder()`(0.2.9부터)가 더 읽기
+좋습니다:
 
 ```java
-SandboxNetworkConfig network = new SandboxNetworkConfig(
-    List.of("api.example.com", "*.npmjs.org"),  // allowedDomains
-    List.of("malicious.example.com"),           // deniedDomains (always blocked)
-    /* allowManagedDomainsOnly */ false,
-    List.of("/tmp/ssh-agent.sock"),             // allowUnixSockets
-    /* allowAllUnixSockets */ false,
-    /* allowLocalBinding */ true,
-    List.of("com.apple.PowerManagement.control"),  // allowMachLookup (macOS only)
-    /* httpProxyPort */ null,
-    /* socksProxyPort */ null);
-
-SandboxSettings sandbox = new SandboxSettings(
-    /* enabled */ true,
-    /* autoAllowBashIfSandboxed */ true,
-    /* excludedCommands */ List.of("git"),
-    /* allowUnsandboxedCommands */ null,
-    network,
-    /* ignoreViolations */ null,
-    /* enableWeakerNestedSandbox */ false);
+SandboxSettings sandbox = SandboxSettings.builder()
+    .enabled(true)
+    .autoAllowBashIfSandboxed(true)
+    .excludedCommands(List.of("git"))
+    .failIfUnavailable(true)
+    .network(SandboxNetworkConfig.builder()
+        .allowedDomains(List.of("api.example.com", "*.npmjs.org"))
+        .deniedDomains(List.of("malicious.example.com"))
+        .allowUnixSockets(List.of("/var/run/docker.sock"))
+        .allowLocalBinding(true)
+        .build())
+    .filesystem(SandboxFilesystemConfig.denyingRead(List.of("~/.ssh")))
+    .credentials(SandboxCredentialsConfig.ofEnvVars(List.of(
+        new SandboxCredentialEnvVarEntry("GITHUB_TOKEN", SandboxCredentialMode.MASK))))
+    .build();
 
 ClaudeAgentOptions options = ClaudeAgentOptions.builder()
     .sandbox(sandbox)
     .build();
 ```
+
+0.2.9 이전의 위치 기반 생성자도 계속 동작하며 새 구성 요소는 `null`로 둡니다. `SandboxSettings`의 인자 7개짜리
+생성자(`enableWeakerNestedSandbox`까지), 그리고 `SandboxNetworkConfig`의 인자 9개짜리(`socksProxyPort`까지)와
+인자 5개짜리
+`(allowUnixSockets, allowAllUnixSockets, allowLocalBinding, httpProxyPort, socksProxyPort)`
+생성자가 해당합니다. 아래의 모든 타입은 `in.vidyalai.claude.sdk.types.config`에 있으며, 모든 JSON 키는 구성
+요소의 이름과 같습니다.
+
+#### SandboxSettings
+
+| 구성 요소 | 타입 | 설명 |
+|-----------|------|-------------|
+| `enabled` | `Boolean` | Bash 샌드박싱 활성화(macOS와 Linux 전용). 기본값 `false` |
+| `autoAllowBashIfSandboxed` | `Boolean` | 샌드박스 안에서는 Bash 명령을 자동 승인. 기본값 `true` |
+| `excludedCommands` | `List<String>` | 샌드박스 밖에서 실행되는 명령. 예: `git`, `docker` |
+| `allowUnsandboxedCommands` | `Boolean` | `dangerouslyDisableSandbox`로 명령이 샌드박스를 우회하도록 허용. `false`이면 모든 명령이 샌드박스 안에서 실행됩니다(또는 `excludedCommands`에 있어야 함). 기본값 `true` |
+| `network` | `SandboxNetworkConfig` | 샌드박스된 명령의 네트워크 접근 |
+| `ignoreViolations` | `SandboxIgnoreViolations` | 보고하지 않을 위반(아래 참고) |
+| `enableWeakerNestedSandbox` | `Boolean` | 권한 없는 Docker 환경을 위한 약한 샌드박스(Linux 전용). 보안을 낮춥니다. 기본값 `false` |
+| `failIfUnavailable` | `Boolean` | `enabled`가 `true`인데 샌드박스를 시작할 수 없으면 시작 시 오류로 종료. `false`이면 대신 경고와 함께 샌드박스 없이 명령을 실행합니다. 기본값 `false`. 0.2.9부터 |
+| `filesystem` | `SandboxFilesystemConfig` | 샌드박스된 명령의 파일 시스템 접근. 0.2.9부터 |
+| `credentials` | `SandboxCredentialsConfig` | 샌드박스된 명령에게 숨길 자격 증명 파일과 환경 변수. 0.2.9부터 |
+| `enableWeakerNetworkIsolation` | `Boolean` | macOS 전용: 일부 도구가 사용자 정의 프록시를 통해 TLS 인증서를 확인할 때 필요한 `trustd` 서비스 접근 허용. 보안을 낮춥니다. 기본값 `false`. 0.2.9부터 |
+| `allowAppleEvents` | `Boolean` | macOS 전용: 샌드박스된 명령이 Apple Events를 보내도록 허용. 이를 통해 샌드박스 밖의 다른 애플리케이션을 실행할 수 있습니다. 기본값 `false`. 0.2.9부터 |
+| `ripgrep` | `SandboxRipgrepConfig` | 사용자 정의 ripgrep 명령. 0.2.9부터 |
 
 `ignoreViolations`는 `SandboxIgnoreViolations`를 받습니다: 명령 패턴(모든 명령은 `"*"`)에서 위반 텍스트의
 부분 문자열로 가는 Map입니다. 명령의 텍스트가 패턴을 포함하고 위반의 텍스트가 그 문자열 중 하나를 포함하면
@@ -954,15 +1081,170 @@ SandboxIgnoreViolations.of(Map.of(
 
 0.2.4 이전의 deprecated된 `(file, network)` 생성자는 두 목록을 모두 `"*"` 아래에 넣습니다.
 
-`SandboxNetworkConfig` 필드:
+#### SandboxNetworkConfig
 
-- `allowedDomains` — 샌드박스 프로세스가 접근할 수 있는 도메인.
-- `deniedDomains` — 항상 차단되는 재정의. 차단이 허용보다 우선합니다.
-- `allowManagedDomainsOnly` — 관리 설정에서 `true`이면 관리 설정의 `allowedDomains`만 적용됩니다.
-- `allowMachLookup` — macOS 전용 XPC/Mach 서비스 이름. 끝에 오는 와일드카드를 지원합니다.
-- `allowUnixSockets`, `allowAllUnixSockets`, `allowLocalBinding`, `httpProxyPort`, `socksProxyPort` — 기존 필드.
+| 구성 요소 | 타입 | 설명 |
+|-----------|------|-------------|
+| `allowedDomains` | `List<String>` | 샌드박스 프로세스가 접근할 수 있는 도메인 |
+| `deniedDomains` | `List<String>` | `allowedDomains`에 일치하더라도 항상 차단되는 도메인 |
+| `allowManagedDomainsOnly` | `Boolean` | 관리 설정에서 `true`이면 관리 설정의 `allowedDomains`만 적용 |
+| `allowUnixSockets` | `List<String>` | 샌드박스 안에서 접근할 수 있는 Unix 소켓 경로(예: SSH 에이전트) |
+| `allowAllUnixSockets` | `Boolean` | 모든 Unix 소켓 허용(덜 안전함) |
+| `allowLocalBinding` | `Boolean` | localhost 포트에 바인딩 허용(macOS 전용) |
+| `allowMachLookup` | `List<String>` | macOS 전용: 허용할 XPC/Mach 서비스 이름. 끝에 오는 와일드카드 지원 |
+| `httpProxyPort` | `Integer` | 직접 프록시를 쓰는 경우 HTTP 프록시 포트 |
+| `socksProxyPort` | `Integer` | 직접 프록시를 쓰는 경우 SOCKS5 프록시 포트 |
+| `strictAllowlist` | `Boolean` | `true`이면 `allowedDomains`에 없는 호스트를 묻지 않고 거부. 샌드박스된 명령에만 적용. 0.2.9부터 |
+| `tlsTerminate` | `SandboxTlsTerminateConfig` | 실험적 기능. 주어진 CA 인증서와 키를 사용해 샌드박스의 프록시가 HTTPS 요청 본문을 볼 수 있게 함. 0.2.9부터 |
 
-도메인 허용 목록이나 Mach 조회 필드가 필요 없는 호출자를 위해 하위 호환 5인자 생성자 `(allowUnixSockets, allowAllUnixSockets, allowLocalBinding, httpProxyPort, socksProxyPort)`가 유지됩니다. 나머지 필드는 `null`이 됩니다.
+`SandboxTlsTerminateConfig(caCertPath, caKeyPath)`는 CA 인증서와 그 개인 키의 경로를 담습니다.
+`new SandboxTlsTerminateConfig()`는 둘 다 생략하므로, 샌드박스가 세션용 인증서를 생성합니다.
+
+#### SandboxFilesystemConfig (0.2.9부터)
+
+| 구성 요소 | 타입 | 설명 |
+|-----------|------|-------------|
+| `allowWrite` | `List<String>` | 샌드박스된 명령이 추가로 쓸 수 있는 경로. `Edit` 허용 규칙의 경로와 합쳐짐 |
+| `denyWrite` | `List<String>` | 샌드박스된 명령이 쓸 수 없는 경로. `Edit` 거부 규칙의 경로와 합쳐짐 |
+| `denyRead` | `List<String>` | 샌드박스된 명령이 읽을 수 없는 경로. `Read` 거부 규칙의 경로와 합쳐짐 |
+| `allowRead` | `List<String>` | `denyRead` 안에서 다시 읽을 수 있게 할 경로 |
+| `allowManagedReadPathsOnly` | `Boolean` | 관리 설정에서 `true`이면 관리 설정의 `allowRead` 경로만 사용 |
+| `disabled` | `Boolean` | macOS와 Linux 전용: 네트워크 격리는 유지하면서 파일 시스템 격리를 끔. 이렇게 하면 `denyRead`, `credentials.files`의 거부 항목, 그리고 Claude Code가 마스킹할 수 없어서 거부하는 마스크 항목도 빠집니다. 기본값 `false` |
+
+`SandboxFilesystemConfig.denyingRead(paths)`는 `denyRead`만 설정한 인스턴스를 만듭니다.
+
+#### SandboxCredentialsConfig (0.2.9부터)
+
+| 구성 요소 | 타입 | 설명 |
+|-----------|------|-------------|
+| `files` | `List<SandboxCredentialFileEntry>` | 보호할 자격 증명 파일이나 디렉터리 |
+| `envVars` | `List<SandboxCredentialEnvVarEntry>` | 보호할 환경 변수 |
+| `allowPlaintextInject` | `Boolean` | 실제 값을 평문 HTTP로 보내는 것을 허용. 기본값 `false` |
+| `awsPairs` | `List<SandboxAwsPair>` | 표준 AWS 변수 이름이 아닌 경우, 하나의 AWS 자격 증명을 이루는 마스킹된 변수들 |
+| `sigv4` | `SandboxSigv4Config` | 프록시가 다시 서명할 수 없는 AWS 요청의 처리 방식 |
+
+`SandboxCredentialsConfig.ofFiles(files)`와 `ofEnvVars(envVars)`는 해당 목록만 설정한 인스턴스를 만듭니다.
+
+자격 증명 항목은 두 가지 `SandboxCredentialMode` 중 하나로 보호됩니다. `DENY`(`"deny"`)는 파일 읽기를 막거나
+변수를 해제하고, `MASK`(`"mask"`)는 샌드박스된 명령에게 자리 표시자를 보여 주며, 프록시가 나가는 길에 그것을
+실제 값으로 바꿉니다. macOS와 Windows에서는 파일에 대해 mask가 deny처럼 동작합니다.
+
+`SandboxCredentialFileEntry`(`path`와 `mode`는 필수이며, `(path, mode)` 생성자는 이 둘만 설정합니다):
+
+| 구성 요소 | 타입 | 설명 |
+|-----------|------|-------------|
+| `path` | `String` | 파일이나 디렉터리 경로. 필수 |
+| `mode` | `SandboxCredentialMode` | `DENY` 또는 `MASK`. 필수 |
+| `extract` | `String` | 파일 전체를 마스킹하는 대신, 첫 번째 그룹이 마스킹할 각 값을 표시하는 정규식. 마스크 전용 |
+| `onExtractNoMatch` | `SandboxExtractNoMatch` | 아무것도 일치하지 않을 때: `WARN`(기본)은 파일을 그대로 읽을 수 있게 두고, `DENY`는 읽기를 막으며, `ERROR`는 샌드박스 설정 단계에서 중단합니다. 마스크 전용 |
+| `decode` | `SandboxCredentialDecode` | JSON Web Token을 마스킹하려면 `JWT`. 마스크 전용 |
+| `maskClaims` | `List<String>` | 토큰 전체 대신 마스킹할 토큰 클레임. `decode`가 필요. 마스크 전용 |
+| `maskDuplicates` | `Boolean` | 파일의 다른 곳에서 발견된 각 값의 사본도 마스킹. 마스크 전용 |
+| `injectHosts` | `List<String>` | 실제 값을 보낼 호스트. 마스크 전용 |
+
+`SandboxCredentialEnvVarEntry`(`name`과 `mode`는 필수이며, `(name, mode)` 생성자는 이 둘만 설정합니다):
+
+| 구성 요소 | 타입 | 설명 |
+|-----------|------|-------------|
+| `name` | `String` | 변수 이름. 필수 |
+| `mode` | `SandboxCredentialMode` | `DENY`는 변수를 해제하고, `MASK`는 자리 표시자를 보여 줌. 필수 |
+| `extract` | `String` | 값 전체를 마스킹하는 대신, 첫 번째 그룹이 마스킹할 각 값을 표시하는 정규식. 마스크 전용 |
+| `onExtractNoMatch` | `SandboxExtractNoMatch` | 아무것도 일치하지 않을 때: `WARN`(기본)은 변수를 마스킹하지 않은 채 두고, `DENY`는 해제하며, `ERROR`는 샌드박스 설정 단계에서 중단합니다. `decode`와 함께면 `WARN`만 허용. 마스크 전용 |
+| `decode` | `SandboxCredentialDecode` | JSON Web Token을 마스킹하려면 `JWT`. `extract`와 함께 쓸 수 없음. 마스크 전용 |
+| `maskClaims` | `List<String>` | 토큰 전체 대신 마스킹할 토큰 클레임. `decode`가 필요. 마스크 전용 |
+| `injectHosts` | `List<String>` | 실제 값을 보낼 호스트. 마스크 전용 |
+
+`SandboxAwsPair(accessKeyIdVar, secretAccessKeyVar, sessionTokenVar)`는 액세스 키 ID와 비밀 액세스 키를 담은
+마스킹된 변수(둘 다 필수)와, 선택적으로 세션 토큰을 담은 변수의 이름을 지정합니다. 인자 두 개짜리 생성자는 세션
+토큰을 생략합니다.
+
+`SandboxSigv4Config(streaming, presigned, sigv4a)`는 프록시가 다시 서명할 수 없는 AWS 요청을 종류별로 어떻게
+처리할지 정합니다. 종류는 청크별 서명을 쓰는 스트리밍 업로드, 미리 서명된(presigned) URL, SigV4A 비대칭
+서명입니다. 각각은 `SandboxSigv4Handling`이며, `DENY`(`"deny"`, 기본값)는 요청을 거부하고
+`PASSTHROUGH`(`"passthrough"`)는 다시 서명하지 않고 전달합니다.
+
+```java
+SandboxCredentialsConfig credentials = new SandboxCredentialsConfig(
+    List.of(new SandboxCredentialFileEntry("~/.aws/credentials", SandboxCredentialMode.DENY)),
+    List.of(new SandboxCredentialEnvVarEntry("GITHUB_TOKEN", SandboxCredentialMode.MASK)),
+    /* allowPlaintextInject */ null,
+    List.of(new SandboxAwsPair("MY_AWS_KEY_ID", "MY_AWS_SECRET")),
+    new SandboxSigv4Config(SandboxSigv4Handling.PASSTHROUGH, null, null));
+```
+
+#### SandboxRipgrepConfig (0.2.9부터)
+
+`SandboxRipgrepConfig(command, args)`: 실행할 ripgrep 실행 파일(필수)과 그것에 넘길 인자입니다.
+`new SandboxRipgrepConfig(command)`는 인자를 넘기지 않습니다.
+
+#### 열거형
+
+각 열거형의 `getValue()`는 와이어 값을 반환하며(JSON 직렬화기이기도 합니다), `fromValue(String)`는 값을
+파싱하고 알 수 없는 값에는 `IllegalArgumentException`을 던집니다.
+
+| 열거형 | 상수(와이어 값) |
+|------|------------------------|
+| `SandboxCredentialMode` | `DENY` (`"deny"`), `MASK` (`"mask"`) |
+| `SandboxExtractNoMatch` | `WARN` (`"warn"`), `DENY` (`"deny"`), `ERROR` (`"error"`) |
+| `SandboxCredentialDecode` | `JWT` (`"jwt"`) |
+| `SandboxSigv4Handling` | `DENY` (`"deny"`), `PASSTHROUGH` (`"passthrough"`) |
+
+필수 구성 요소(자격 증명 항목의 `path`, `name`, `mode`, `SandboxAwsPair`의 두 변수, `SandboxRipgrepConfig`의
+`command`)가 `null`이면 레코드를 생성할 때 그 구성 요소를 명시한 `NullPointerException`을 던집니다.
+
+#### settings와 병합하기
+
+샌드박스는 `--settings` JSON 안의 `sandbox` 키로 CLI에 도달합니다. [`settings()`](#settings)에도 `sandbox`
+블록이 있으면 옵션은 그 위에 키 단위로 병합됩니다(0.2.9부터. 이전에는 옵션이 블록 전체를 대체했기 때문에
+`filesystem.denyRead`나 `credentials`처럼 `settings`에만 설정된 키는 소리 없이 빠졌습니다):
+
+1. 옵션은 모든 `null`을 뺀 JSON으로 바뀌므로, `null`로 둔 구성 요소가 `settings`를 덮어쓰는 일은 없습니다.
+2. 옵션이 설정한 키는 `settings`의 값을 대체하고, 옵션이 생략한 키는 `settings`의 값을 유지합니다. 중첩
+   객체(`network`, `filesystem`, `credentials`, `ignoreViolations`, ...)도 같은 방식으로 키 단위로 병합됩니다.
+3. 다만 두 중첩 객체는 통째로 대체됩니다: `ripgrep`과 `network.tlsTerminate`. 각각 하나의 명령이나 하나의
+   인증서·키 쌍을 나타내므로, 두 곳의 절반씩을 섞으면 한쪽의 명령이나 인증서가 다른 쪽의 인자나 키와 짝지어질
+   것이기 때문입니다.
+4. 다섯 개의 목록은 대체되지 않고 합쳐집니다: `filesystem.denyRead`, `filesystem.denyWrite`,
+   `network.deniedDomains`, `credentials.files`, `credentials.envVars`. `settings`의 항목이 먼저 오고 옵션의
+   항목이 뒤따르며, 중복된 문자열은 제거됩니다(자격 증명 객체는 모두 유지됩니다). `network.allowedDomains`,
+   `excludedCommands`, `ignoreViolations` 항목의 목록처럼 옵션이 설정한 그 밖의 모든 목록은 `settings`의 목록을
+   대체합니다. 합치면 옵션이 선택한 것보다 더 많은 것을 허용하거나, 면제하거나, 숨기게 되기 때문입니다.
+5. `settings`의 두 값은 옵션을 무효화하게 될 경우 제거됩니다:
+   - `filesystem.disabled: true`: 옵션이 `filesystem`이나 `credentials.files` 항목을 설정했지만
+     `filesystem.disabled`는 설정하지 않은 경우. 그렇지 않으면 Claude Code가 파일 시스템 격리와 그 거부 규칙을
+     꺼 버립니다.
+   - `network.httpProxyPort`와 `network.socksProxyPort`: 각각, 옵션이 `network.allowedDomains`(빈 목록 포함),
+     비어 있지 않은 `network.deniedDomains`, 또는 `network.strictAllowlist(true)`를 설정했지만 그 포트는
+     설정하지 않은 경우. 그렇지 않으면 settings 자체 프록시로 가는 트래픽이 그 목록들을 건너뛰게 됩니다.
+
+`settings`의 `sandbox` 값이 JSON 객체가 아니면 빈 것으로 취급합니다. `settings`의 다른 키(`permissions`,
+`hooks`, ...)는 그대로 전달됩니다.
+
+```java
+ClaudeAgentOptions options = ClaudeAgentOptions.builder()
+    .settings("""
+        {"permissions": {"allow": ["Read"]},
+         "sandbox": {"filesystem": {"denyRead": ["~/.aws"], "disabled": true},
+                     "network": {"allowedDomains": ["a.example.com"], "httpProxyPort": 8080}}}
+        """)
+    .sandbox(SandboxSettings.builder()
+        .enabled(true)
+        .network(SandboxNetworkConfig.builder()
+            .allowedDomains(List.of("b.example.com"))
+            .build())
+        .filesystem(SandboxFilesystemConfig.denyingRead(List.of("~/.ssh")))
+        .build())
+    .build();
+
+// --settings {"permissions":{"allow":["Read"]},
+//             "sandbox":{"filesystem":{"denyRead":["~/.aws","~/.ssh"]},
+//                        "network":{"allowedDomains":["b.example.com"]},
+//                        "enabled":true}}
+```
+
+`sandbox`가 설정되어 있고 `settings`가 null이면, `extraArgs`의 `"settings"` 항목이 병합할 설정을 제공하며(빈
+값은 없음으로 취급), 병합된 값을 대체하곤 했던 두 번째 `--settings` 플래그로 전송되는 일은 없습니다.
+`settings`가 설정되어 있으면 그 항목은 무시됩니다.
 
 ### plugins()
 
@@ -974,7 +1256,7 @@ SandboxIgnoreViolations.of(Map.of(
 ))
 ```
 
-각 `local` 플러그인은 `--plugin-dir <path>`가 됩니다. 다른 `type`이면 `connect()`가 `IllegalArgumentException`을 던집니다(0.2.6부터. 이전에는 건너뛰었습니다). [플러그인 시스템](./feature-plugin-system.md)을 참고하세요.
+각 `local` 플러그인은 `--plugin-dir=<path>`가 되며, 경로가 null이면 `connect()`가 `CLIConnectionException`을 던집니다(0.2.9부터). 다른 `type`이면 `connect()`가 `IllegalArgumentException`을 던집니다(0.2.6부터. 이전에는 건너뛰었습니다). [플러그인 시스템](./feature-plugin-system.md)을 참고하세요.
 
 ### outputFormat()
 
@@ -994,7 +1276,7 @@ SandboxIgnoreViolations.of(Map.of(
 ))
 ```
 
-스키마는 `--json-schema`로 전송됩니다. 직렬화할 수 없는 스키마는 빠지는 대신 `connect()`를
+스키마는 `--json-schema=<json>`으로 전송됩니다. 직렬화할 수 없는 스키마는 빠지는 대신 `connect()`를
 `CLIConnectionException`으로 실패시킵니다.
 
 ### enableFileCheckpointing()

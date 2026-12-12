@@ -38,27 +38,29 @@ Transport transport = new SubprocessCLITransport(options);
 - 带缓冲的读取
 - 支持 stderr 回调
 - 自动清理
-- 带宽限期的优雅关闭（在 stdin EOF 之后、发送 SIGTERM 之前，等待子进程把会话文件刷盘）
+- 带宽限期的优雅关闭（在 stdin EOF 之后、发送 SIGTERM 之前，等待子进程把会话文件刷盘；当不得不停止仍在运行的 CLI 时记录一条 `WARNING`，参见下文的**有时限的 `close()`**）
 - 默认设置 `CLAUDE_CODE_ENTRYPOINT=sdk-java`（可通过 `ClaudeAgentOptions.env()` 覆盖）
 - 设置 `CLAUDE_CODE_SDK_READS_SESSION_STATE=1`（除非调用方的 `env()` 或继承的环境中已经出现该变量，不区分大小写），使 CLI 报告标记为 `sdk_host_only` 的 `session_state_changed` 帧；`QueryHandler` 读取这些帧来决定 stdin 何时可以关闭，并在它们到达消费者之前将其丢弃。参见[架构 → stdin 的生命周期](./architecture.md#stdin-的生命周期与一次运行的结束)。传输层设置的完整变量列表见[配置选项 → env()](./feature-configuration-options.md#env)。
 - 从第一条 `system`/`init` 消息的 `claude_code_version` 字段检查 CLI 版本，每个传输只检查一次，因此 `cliPath` 只会为启动会话而被执行（不再有单独的 `<cli> -v` 探测）。当 CLI 没有报告版本时，它会记录一条 `WARNING`：低于 2.0.0 的版本以及最早的几个 2.0 版本都不会发送版本。当开启了 `verbatimPrompts` 而 CLI 版本低于 2.1.248（它会忽略 `client_composed`）或没有报告版本（显示为 `unknown`）时，它同样会发出警告。设置 `CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK` 可关闭该检查。
-- 同时设置了 `settings` 与 `sandbox` 时，把两者合并为一个 `--settings` 值；当设置无法加载时，让 `connect()` 以 `CLIConnectionException` 失败，而不是丢弃这些设置。参见[配置选项 → settings()](./feature-configuration-options.md#settings)。
+- 把 `sandbox` 选项按键合并进 `settings` 的 `sandbox` 块（自 0.2.9 起；此前会替换整个块），并把结果作为一个 `--settings` 值发送。当设置无法加载时，让 `connect()` 以 `CLIConnectionException` 失败，而不是丢弃这些设置。参见[配置选项 → sandbox()](./feature-configuration-options.md#sandbox) 与 [settings()](./feature-configuration-options.md#settings)。
 
 ### CLI 标志转发
 
-`SubprocessCLITransport.buildCommand()` 会把 `ClaudeAgentOptions` 翻译成 CLI 标志。与近期新增选项
+`SubprocessCLITransport.buildCommand()` 会把 `ClaudeAgentOptions` 翻译成 CLI 标志。自 0.2.9 起，选项的
+取值会以单个 `--flag=value` 参数的形式附加到其标志上；例外情况参见[选项值以 `--flag=value` 形式传递](#选项值以---flagvalue-形式传递029)。与近期新增选项
 相关的重要标志如下：
 
 | 选项 | CLI 标志 | 说明 |
 |---|---|---|
 | `sessionStore(...)` | `--session-mirror` | 当 `sessionStore != null` 时添加。它告诉 CLI 在 stdout 上发出 `transcript_mirror` 帧，SDK 会把这些帧剥离出来并转发给所配置的 `SessionStore`。 |
-| `thinking(ThinkingConfigAdaptive(SUMMARIZED))` | `--thinking adaptive --thinking-display summarized` | `--thinking-display` 只在 `Adaptive` 与 `Enabled` 配置下转发（且仅当 `display != null` 时）；`Disabled` 从不发出它。 |
-| `thinking(ThinkingConfigEnabled(20000, OMITTED))` | `--max-thinking-tokens 20000 --thinking-display omitted` | 设置了 `display` 时两个标志会一起发出。 |
-| `systemPrompt(SystemPromptCustom.of(p, …))` | `--system-prompt <p>` | 与普通字符串相同；`snapshot` 则改为随 `initialize` 请求发送。 |
-| `plugins(List.of(SdkPluginConfig.local(dir)))` | `--plugin-dir <dir>` | 每个 `local` 插件一个；其他任何类型都会抛出 `IllegalArgumentException`（0.2.6 之前会被跳过）。 |
-| `thinking(ThinkingConfigEnabled(0))` | `--max-thinking-tokens 0` | 零预算会被接受并发送，与 Python SDK 一致。 |
+| `thinking(ThinkingConfigAdaptive(SUMMARIZED))` | `--thinking=adaptive --thinking-display=summarized` | `--thinking-display` 只在 `Adaptive` 与 `Enabled` 配置下转发（且仅当 `display != null` 时）；`Disabled` 从不发出它。 |
+| `thinking(ThinkingConfigEnabled(20000, OMITTED))` | `--max-thinking-tokens=20000 --thinking-display=omitted` | 设置了 `display` 时两个标志会一起发出。 |
+| `systemPrompt(SystemPromptCustom.of(p, …))` | `--system-prompt=<p>` | 与普通字符串相同；`snapshot` 则改为随 `initialize` 请求发送。`p` 为 null 时抛出 `CLIConnectionException`（自 0.2.9 起）。 |
+| `plugins(List.of(SdkPluginConfig.local(dir)))` | `--plugin-dir=<dir>` | 每个 `local` 插件一个；其他任何类型都会抛出 `IllegalArgumentException`（0.2.6 之前会被跳过）。`dir` 为 null 时抛出 `CLIConnectionException`（自 0.2.9 起）。 |
+| `thinking(ThinkingConfigEnabled(0))` | `--max-thinking-tokens=0` | 零预算会被接受并发送，与 Python SDK 一致。 |
+| `continueConversation(true)` | `--continue` | 仅在没有 `sessionStore` 时发送（自 0.2.9 起）。使用存储时，SDK 会从存储中解析要继续的会话，并用 `--resume=<id>` 恢复它；当存储中没有可继续的内容（没有会话，或只有支线会话）时，会话会全新开始。在 0.2.9 之前，CLI 仍会收到 `--continue`，并继续当前 cwd 下最新的本地会话记录，而存储可能从未见过该记录。 |
 | `maxTurns(0)`、`model("")`、`fallbackModel("")`、`permissionPromptToolName("")`、`resume("")`、`sessionId("")`、`settings("")`、`mcpServersJson("")` | *（无）* | 空字符串和 `0` 会被省略，就像 Python 省略假值一样（自 0.2.6 起）。 |
-| `mcpServers(Map)`、`outputFormat(json_schema)` | `--mcp-config`、`--json-schema` | 无法序列化的值会使 `connect()` 以 `CLIConnectionException` 失败，而不是丢弃该标志。 |
+| `mcpServers(Map)`、`outputFormat(json_schema)` | `--mcp-config <json>`、`--json-schema=<json>` | 无法序列化的值会使 `connect()` 以 `CLIConnectionException` 失败，而不是丢弃该标志。 |
 
 **stderr 管道**：只有当 `options.stderrCallback() != null` 时才会为 stderr 建立管道。否则 CLI 会
 继承 JVM 的 stderr（自 0.2.6 起，与 Python SDK 的 `stderr=None` 一致）；此前 stderr 会被接入管道却
@@ -77,9 +79,20 @@ Transport transport = new SubprocessCLITransport(options);
 1. 获取写锁以关闭 stdin，最多等待 5 秒。如果仍有写入持有该锁，则在不关闭 stdin 的情况下停止 CLI，
    并在写入释放锁后，于另一个线程上关闭 stdin。
 2. 在 stdin EOF 之后最多等待 5 秒让 CLI 退出，使其能够刷写会话文件。
-3. 发送 SIGTERM，然后最多等待 5 秒。
-4. 发送 SIGKILL，然后最多等待 5 秒。
+3. 如果 CLI 仍在运行，记录一条 `WARNING`（自 0.2.9 起），然后发送 SIGTERM 并最多等待 5 秒。该警告会给出
+   CLI 的 pid 与宽限期，说明未完成的工作（例如正在生成的回复、某个子 agent 或某条后台 shell 命令）已经
+   丢失，并建议把 `ClaudeSDK.query()` 读到结束，或者设置 `waitForBackgroundAgents(true)` 并在断开连接前
+   把 `receiveResponse()` 读到结束（参见[交互式会话 → 等待后台子 agent](./feature-interactive-conversations.md#等待后台子-agent)）。
+   如果 CLI 在此期间已经退出，则不记录任何内容。
+4. 如果它仍在运行，发送 SIGKILL，然后最多等待 5 秒。这一步以 `FINE` 级别记录（自 0.2.9 起；此前它与
+   SIGTERM 那一步一样是 `WARNING`）。
 5. 关闭 stderr 与 stdout 的读取执行器（先 2 秒，再强制 1 秒），然后关闭其下方的管道。
+
+第 3 步的警告内容如下：
+
+```
+Claude Code (pid 12345) was still running 5 seconds after its input was closed, so the SDK stopped it. Any unfinished work was lost, such as a reply in progress, a sub-agent or a background shell command. To let background sub-agents finish, read ClaudeSDK.query() to the end, or set ClaudeAgentOptions.waitForBackgroundAgents(true) and read ClaudeSDKClient.receiveResponse() to the end before disconnecting.
+```
 
 中断不会缩短这些等待。`close()` 在执行期间会清除中断标志，并在返回时重新设置它，因此中断标志已被
 设置的调用者，或在此期间被中断的调用者，仍会关闭 stdin 并给予 CLI 宽限期。在 `canUseTool`、钩子或
@@ -102,6 +115,60 @@ SDK MCP 回调内部调用 `disconnect()`/`close()` 时同样如此；该回调�
 总是把取值绑定到标志上，CLI 随后会把以短横线开头的取值判为无效会话 ID 而拒绝。这发生在 argv 层面
 （每个选项一个参数，**完全不涉及 shell**），因此属于标志注入而非命令执行，并且只影响那些把不可信
 输入转发进这些选项的应用。这与 `buildCommand()` 中别处已经采用的 `--setting-sources=` 风格一致。
+
+自 0.2.9 起，这种形式不再是这两个选项所特有的：每个选项的取值都以 `--flag=value` 形式发出。参见下一节。
+
+### 选项值以 `--flag=value` 形式传递（0.2.9）
+
+**破坏性变更。** 自 0.2.9 起，`buildCommand()` 会把每个选项的取值作为单个 `--flag=value` 参数附加到其
+标志上，此前则发送两个参数（`--flag`、`value`）。否则，以短横线开头的取值（例如系统提示词、模型名称或
+目录）可能会被 CLI 当作一个独立的选项读取。对 CLI 而言，第一个 `=` 之后的全部内容都是取值，即使它为空、
+以短横线开头或看起来像另一个选项。这把上文 0.1.19 中针对 `resume`/`sessionId` 的加固推广到了每个选项，
+与 Python SDK 的做法一致（#1501）。
+
+| 选项 | 0.2.9 之前 | 自 0.2.9 起 |
+|---|---|---|
+| `model("claude-sonnet-5")` | `--model`、`claude-sonnet-5` | `--model=claude-sonnet-5` |
+| `systemPrompt("-v is verbose")` | `--system-prompt`、`-v is verbose` | `--system-prompt=-v is verbose` |
+| 未设置 `systemPrompt` | `--system-prompt`、`""` | `--system-prompt=` |
+| `tools(List.of())` | `--tools`、`""` | `--tools=`（禁用所有工具） |
+| `addDirs(List.of(Path.of("/libs")))` | `--add-dir`、`/libs` | `--add-dir=/libs` |
+| `thinking(new ThinkingConfigDisabled())` | `--thinking`、`disabled` | `--thinking=disabled` |
+
+同样的规则适用于 `--append-system-prompt`、`--system-prompt-file`、`--allowedTools`、`--disallowedTools`、
+`--max-turns`、`--max-budget-usd`、`--task-budget`、`--fallback-model`、`--betas`、`--permission-prompt-tool`、
+`--permission-mode`、`--resume-session-at`、`--resume-drops-turn`、`--setting-sources`、`--plugin-dir`、
+`--max-thinking-tokens`、`--thinking-display`、`--effort` 和 `--json-schema`。不带取值的标志（`--continue`、
+`--fork-session`、`--include-partial-messages`、`--include-hook-events`、`--strict-mcp-config`、
+`--session-mirror`、`--verbose`）保持不变。
+
+以下标志仍保持两个参数：
+
+| 标志 | 发出形式 | 原因 |
+|---|---|---|
+| `--output-format`、`--input-format` | `--output-format`、`stream-json` / `--input-format`、`stream-json` | SDK 总是发送的固定取值。 |
+| `--settings`（`settings` 选项，或与 `sandbox` 合并后的设置） | `--settings`、`<value>` | Claude Code 2.0.69 及更早版本会忽略 `--settings=<value>`。以 `-` 开头的取值只可能是文件路径，因此会以 `./<value>` 发送：指向同一个文件，且不会再被读作选项。 |
+| 来自 `mcpServers(Map)` 的 `--mcp-config` | `--mcp-config`、`<json>` | 与 TypeScript SDK 的发送方式一致。JSON 以 `{` 开头，因此 CLI 不会把它读作选项。 |
+| 来自 `mcpServers(Path)` 或 `mcpServersJson(String)` 的 `--mcp-config` | `--mcp-config`、`<value>` | 与 map 形式相同，只是以 `-` 开头的取值（只有路径可能如此）会被附加：`--mcp-config=<value>`。 |
+| `extraArgs` 条目 | `--<key>`、`<value>` | `extraArgs` 可能指定一个 CLI 声明为不带取值的标志，而 CLI 会拒绝这类标志的 `--flag=value` 形式。以 `-` 开头的取值会被附加。参见 [`extraArgs` 取值绑定](#extraargs-取值绑定0121)。 |
+
+**取值为 null 时抛出异常。** 当某个取值以 null 到达其标志时，`connect()` 会在派生任何进程之前以指明该标志的
+`CLIConnectionException` 失败：
+
+```
+The value for --system-prompt is null. Set it to a string or path, or remove the option.
+```
+
+这适用于 `prompt` 为 null 的 `SystemPromptCustom`（`--system-prompt`）、`path` 为 null 的 `SystemPromptFile`
+（`--system-prompt-file`），以及 `path` 为 null 的本地 `SdkPluginConfig`（`--plugin-dir`）。未设置的选项永远
+不会到达这项检查：它们不发送任何标志，或者对 `systemPrompt` 而言发送空值（`--system-prompt=`）。
+
+**`cliPath` 包装脚本。** 每条命令行的形态都变了。位于 `cliPath` 的包装脚本如果自行解析 `--flag value` 对，
+用来记录、过滤或改写参数，就必须同样接受 `--flag=value`。原样透传参数的包装脚本（`exec claude "$@"`）
+无需修改。
+
+启用 [Windows 批处理 CLI 选择开关](#windows批处理-cli-选择开关0122) 时，如果违规取值附加在标志上，参数检查
+仍会指明该标志（`the value of --resume`）。
 
 ### 行分帧与背压（0.2.6）
 
@@ -233,6 +300,15 @@ ClaudeAgentOptions.builder().resume("Refactor the parser (part 2)").build();
 
 条目按 map 的迭代顺序发出（自 0.2.6 起），因此当标志的顺序重要时，请传入 `LinkedHashMap`。
 
+自 0.2.9 起，SDK 自身的选项改为 `--flag=value` 形式，而 `extraArgs` 中的普通取值仍保持双参数形式（参见
+[选项值以 `--flag=value` 形式传递](#选项值以---flagvalue-形式传递029)）：额外参数可能是 CLI 声明为不带取值的
+标志，而 CLI 会拒绝这类标志的 `--flag=value` 形式。
+
+设置了 `sandbox` 时，`"settings"` 条目永远不会作为一个独立的标志发送（自 0.2.9 起）。Claude Code 只读取最后
+一个 `--settings` 标志，因此第二个 `--settings` 过去会替换掉合并后的设置与沙箱值。现在，当 `settings` 选项
+为 null 时，该条目的取值会代替它并与沙箱合并；空白取值视为没有设置。当 `settings` 也已设置时，该条目会被
+丢弃。参见[配置选项 → sandbox()](./feature-configuration-options.md#sandbox)。
+
 ### Windows：批处理 CLI 选择开关（0.1.22）
 
 对于确实无法从 npm 安装的 `claude.cmd` 迁移的部署环境 —— 例如集中管理的软件分发 —— 可以显式放弃上述
@@ -308,7 +384,7 @@ POSIX 自始至终不受影响 —— 那里没有 cmd.exe 这一跳，因此 `.
 
 ### Skill 名称对 `--allowedTools` 的注入（0.1.22）
 
-上面三条加固都关乎 *argv* 边界 —— 每个选项一个参数，不涉及 shell。这一条不同：它是**单个参数取值
+上面这些加固都关乎 *argv* 边界 —— 每个选项一个参数，不涉及 shell。这一条不同：它是**单个参数取值
 内部**的注入。
 
 `applySkillsDefaults()` 会把每个 `ClaudeAgentOptions.skills(List)` 条目格式化成 `Skill(<name>)`，

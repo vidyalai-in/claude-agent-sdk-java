@@ -405,7 +405,7 @@ ForkSessionResult fork = ClaudeSDK.forkSessionViaStore(
    `settings.json` / `cowork_settings.json`. [무엇이 뿌려지는가](#무엇이-뿌려지는가)를 참고하세요.
 4. 저장소에서 서브에이전트 트랜스크립트와 `.meta.json` 사이드카를 구체화합니다(`listSubkeys`가 구현된
    경우).
-5. `CLAUDE_CONFIG_DIR=<temp dir>`로 CLI를 띄워 평소처럼 로컬 디스크에서 재개하게 합니다.
+5. `CLAUDE_CONFIG_DIR=<temp dir>`와 `--resume=<session id>`로 CLI를 띄워 평소처럼 로컬 디스크에서 재개하게 하고, `CLAUDE_SECURESTORAGE_CONFIG_DIR`를 설정해 OS 자격 증명 저장소 로그인을 유지하게 합니다([자격 증명 저장소 로그인](#자격-증명-저장소-로그인) 참고).
 6. 연결을 끊을 때 임시 디렉터리를 정리합니다(Windows 백신/색인기의 일시적 잠금에는 재시도).
 
 ```java
@@ -418,6 +418,16 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 
 `loadTimeoutMs` 옵션(기본 60 000)은 구체화 중 개별 저장소 호출마다 상한을 둡니다. 어댑터가 이 시간 안에
 끝나지 않으면, 이터레이터를 매달아 두는 대신 분명한 오류와 함께 질의가 빠르게 실패합니다.
+
+### 이어갈 것이 없을 때 이어가기
+
+`continueConversation`을 쓰면 어떤 세션을 이어갈지는 저장소가 정합니다. `listSessions()`가 프로젝트의 세션을 하나도
+반환하지 않거나, 반환한 모든 세션이 곁가지이거나 항목을 하나도 불러오지 않아서 내놓을 세션이 없으면, SDK는 새
+세션을 시작합니다(0.2.9부터). `sessionStore`가 설정되어 있는 동안 CLI는 절대 `--continue`를 받지 않습니다. 저장소에
+있는 세션은 위에서처럼 `--resume`으로 전달됩니다. 0.2.9 이전에는 이 경우에도 CLI가 `--continue`를 받아 cwd의 가장
+최근 로컬 트랜스크립트를 이어갔는데, 그것은 다른 저장소에 속하거나 어떤 저장소에도 속하지 않은 것일 수 있었습니다.
+
+명시적인 `resume`은 `continueConversation`보다 우선하며, 저장소에 항목이 없는 `resume`은 CLI에 그대로 전달됩니다.
 
 ### 무엇이 뿌려지는가
 
@@ -434,14 +444,17 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 | `settings.json` | `apiKeyHelper`, 그리고 여러분의 `env`, `hooks`, `permissions` |
 | `cowork_settings.json` | cowork-plugins 모드에서 읽는 대체 설정 파일 이름 |
 
-**macOS 키체인.** macOS에서 CLI의 기본 설정은 OAuth 로그인을 `.credentials.json`이 아니라 키체인에 보관하며,
-`CLAUDE_CONFIG_DIR`를 다른 곳으로 지정하면 서브프로세스가 조회하는 키체인 서비스 이름이 바뀝니다. 그래서
-`CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`이 모두(`options.env`에도 프로세스 환경에도)
-설정되어 있지 않으면, SDK는 Python SDK와 마찬가지로
+**macOS 키체인.** macOS에서 CLI의 기본 설정은 OAuth 로그인을 `.credentials.json`이 아니라 키체인에 보관합니다.
+0.2.9부터 SDK는 `CLAUDE_SECURESTORAGE_CONFIG_DIR`로 서브프로세스가 그 로그인을 가리키게 하지만([자격 증명 저장소
+로그인](#자격-증명-저장소-로그인) 참고), 이 변수보다 앞선 CLI는 이를 무시합니다. 그런 CLI에서는
+`CLAUDE_CONFIG_DIR`를 다른 곳으로 지정하면 조회하는 키체인 서비스 이름이 바뀌므로 조회가 빗나가고 임시
+`.credentials.json`으로 물러납니다. 그런 CLI를 위해, `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`,
+`CLAUDE_CODE_OAUTH_TOKEN`이 모두(`options.env`에도 프로세스 환경에도) 설정되어 있지 않으면, SDK는 Python SDK와 마찬가지로
 `security find-generic-password -a $USER -w -s "Claude Code-credentials"`(5초 타임아웃)로 로그인 정보를 읽고,
 리프레시 토큰을 가린 채 임시 `.credentials.json`에 씁니다. 키체인에서 찾은 값이 자격 증명 파일보다 우선합니다. 이
 조회는 최선 노력 방식입니다: macOS가 아니거나, 명령이 실패하거나, 시간이 초과되거나, 아무것도 출력하지 않으면
-이전처럼 자격 증명 파일을 사용합니다.
+이전처럼 자격 증명 파일을 사용합니다. 이 복사는 새 CLI에서도 여전히 실행되며, 단지 거기서는 필요하지 않을
+뿐입니다.
 
 `settings.json`을 뿌리는 것은 보기보다 중요합니다. `apiKeyHelper`는 자격 증명 파일, macOS 키체인, 환경
 변수와 나란히 놓인 네 번째 인증 수단입니다. v0.1.23 이전에는 복사되지 않아, `apiKeyHelper`만으로 인증하던
@@ -460,6 +473,23 @@ ClaudeAgentOptions options = ClaudeAgentOptions.builder()
 씨앗 뿌리기는 최선 노력입니다. "없음" 외의 이유로 읽을 수 없는 파일 — 권한 오류, 또는 파일이 있어야 할
 자리의 디렉터리나 FIFO — 은 그렇지 않았다면 성공했을 재개를 중단시키는 대신 기록하고 건너뜁니다. 도중에
 실패한 복사는 서브프로세스가 잘린 파일을 잘못 해석하지 않도록 부분적인 대상 파일을 지웁니다.
+
+### 자격 증명 저장소 로그인
+
+CLI는 OAuth 로그인을 `.credentials.json` 대신 OS 자격 증명 저장소(macOS에서는 키체인)에 보관할 수 있습니다. 그
+항목의 이름은 설정 디렉터리에 따라 달라지므로, `CLAUDE_CONFIG_DIR`를 다른 곳으로 지정하면 서브프로세스는 존재하지
+않는 임시 디렉터리용 항목을 조회하게 됩니다. 그래서 0.2.9부터 SDK는 `CLAUDE_SECURESTORAGE_CONFIG_DIR`도
+설정합니다. 이 변수는 CLI에게 어느 설정 디렉터리의 자격 증명 저장소 항목을 쓸지 알려 줍니다:
+
+1. `options.env`에 넣은 `CLAUDE_SECURESTORAGE_CONFIG_DIR`는 그대로 유지됩니다.
+2. 그렇지 않고 `options.env`에 `CLAUDE_CONFIG_DIR`가 있으면 그 값을 사용합니다(`null`로 매핑되어 있으면 `""`).
+3. 그렇지 않고 프로세스 환경에 이미 `CLAUDE_SECURESTORAGE_CONFIG_DIR`가 있으면, SDK는 아무것도 설정하지 않고
+   서브프로세스가 그것을 물려받습니다.
+4. 그렇지 않으면 프로세스 환경의 `CLAUDE_CONFIG_DIR`를 사용하며, 설정되어 있지 않으면 `""`를 사용합니다. `""`는
+   `CLAUDE_CONFIG_DIR`가 설정되지 않았을 때 CLI가 쓰는 기본 항목을 선택합니다.
+
+`options.env`의 값이 상속된 값보다 우선하므로, 상속된 변수가 다른 계정의 로그인을 선택하는 일은 없습니다.
+`SessionResume.applyMaterializedOptions`가 `CLAUDE_CONFIG_DIR`와 함께 이를 적용합니다.
 
 ### 검증 가드
 
@@ -658,7 +688,7 @@ CLI가 stdout에 내보내는 `transcript_mirror` 프레임을 버퍼링했다�
 저장된 세션을 임시 `CLAUDE_CONFIG_DIR`로 구체화해 CLI가 재개할 수 있게 합니다:
 
 - `materializeResumeSession(options)` — 주 진입점.
-- `applyMaterializedOptions(options, materialized)` — `CLAUDE_CONFIG_DIR`를 주입하고 `resume`을 설정하며
+- `applyMaterializedOptions(options, materialized)` — `CLAUDE_CONFIG_DIR`를 주입하고, 직접 설정하지 않았다면 `CLAUDE_SECURESTORAGE_CONFIG_DIR`를 설정하며([자격 증명 저장소 로그인](#자격-증명-저장소-로그인) 참고), `resume`을 설정하고
   `continueConversation`을 해제한 options 사본을 만듭니다.
 - `buildMirrorBatcher(store, materialized, env, onError)` — 올바른 `projectsDir`로 배처를 만듭니다(기본은
   `BATCHED` 플러시 모드). 5인자 오버로드
