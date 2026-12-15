@@ -18,9 +18,9 @@ import in.vidyalai.claude.sdk.types.message.ResultMessage;
  *       text: {@code queryForText()}.</li>
  * </ol>
  *
- * <p>The examples print each message with {@code +}, so the output is the full record, not just
- * its text or cost. To print only the reply text, call {@code AssistantMessage.getTextContent()}.
- * To print only the cost, call {@code ResultMessage.totalCostUsd()}.
+ * <p>The examples print only the reply text, via {@code AssistantMessage.getTextContent()}, and
+ * the cost, via {@code ResultMessage.totalCostUsd()}. Printing a message record directly shows
+ * every field it holds.
  *
  * <h2>Prerequisites</h2>
  * <ul>
@@ -80,10 +80,11 @@ public class QuickStart {
         for (Message msg : messages) {
             if (msg instanceof AssistantMessage assistant) {
                 // Claude's reply for this turn
-                System.out.println("Claude says: " + assistant);
+                System.out.println("Claude says: " + assistant.getTextContent());
             } else if (msg instanceof ResultMessage result) {
-                // End-of-run record, which includes the cost in totalCostUsd()
-                System.out.println("Cost: $" + result);
+                // End-of-run record; totalCostUsd() is null when the CLI reports no cost
+                Double cost = result.totalCostUsd();
+                System.out.println("Cost: " + ((cost != null) ? String.format("$%.4f", cost) : "n/a"));
             }
         }
     }
@@ -114,7 +115,7 @@ public class QuickStart {
         for (Message msg : messages) {
             // Print only the assistant's replies; skip the other message types
             if (msg instanceof AssistantMessage assistant) {
-                System.out.println("Joke: " + assistant);
+                System.out.println("Joke: " + assistant.getTextContent());
             }
         }
     }

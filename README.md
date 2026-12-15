@@ -576,11 +576,15 @@ Hooks are callbacks that Claude Code invokes at specific points in the agent loo
 | Event | Description |
 |-------|-------------|
 | `PreToolUse` | Before a tool is executed |
-| `PostToolUse` | After a tool completes |
+| `PostToolUse` | After a tool succeeds |
+| `PostToolUseFailure` | After a tool fails |
 | `UserPromptSubmit` | When user submits a prompt |
 | `Stop` | When session stops |
+| `SubagentStart` | When a subagent starts |
 | `SubagentStop` | When a subagent stops |
 | `PreCompact` | Before context compaction |
+| `Notification` | On a notification |
+| `PermissionRequest` | When a permission is requested |
 
 ### Example: Blocking Dangerous Commands
 

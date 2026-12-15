@@ -588,29 +588,41 @@ User Code
 ### 훅 호출 흐름
 
 ```
+QueryHandler.initialize()
+    │
+    └─► Registers each callback under an ID ("hook_0", "hook_1", ...) and
+        sends the matchers in the initialize request:
+            "hooks": {"PreToolUse": [{"matcher": "Bash", "hookCallbackIds": ["hook_0"],
+                                      "timeout": 30, "onFailure": "block"}], ...}
+
 CLI Process
     │
-    ├─► Sends hook request via stdout
-    │       │
-    │       └─► {"type": "control", "method": "sdk.hook_callback", ...}
+    ├─► Matches the event against those matchers itself
     │
-QueryHandler
+    └─► Sends one control request per matched callback via stdout
+            │
+            └─► {"type": "control_request", "request_id": "...",
+                 "request": {"subtype": "hook_callback", "callback_id": "hook_0",
+                             "input": {...}, "tool_use_id": "..."}}
+
+QueryHandler (one thread per control request)
     │
-    ├─► Receives hook request
+    ├─► Look up the callback by callback_id (unknown ID → error response)
+    ├─► Read input into its HookInput record (raw() keeps every key sent)
+    ├─► Call it with HookContext(toolUseId) and wait for its future
     │       │
-    │       ├─► Parse hook event and input
-    │       ├─► Match against registered hooks
-    │       ├─► Invoke matching hooks in parallel
-    │       │       │
-    │       │       └─► CompletableFuture.allOf(...)
-    │       │
-    │       └─► Collect results
-    │               │
-    │               └─► Combine outputs (logs, messages, updates)
+    │       └─► No SDK-side deadline: the CLI enforces the matcher's timeout and
+    │           sends control_cancel_request, which cancels the future; no reply
     │
     └─► Send hook response via stdin
             │
-            └─► {"id": "...", "result": {...}}
+            ├─► {"type": "control_response",
+            │    "response": {"subtype": "success", "request_id": "...",
+            │                 "response": {...HookOutput.toMap()...}}}
+            │
+            └─► Callback threw, or returned a null future or null output:
+                {"type": "control_response",
+                 "response": {"subtype": "error", "request_id": "...", "error": "..."}}
 ```
 
 ### 제어 요청 실패 처리

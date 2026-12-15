@@ -811,17 +811,19 @@ Everything else the 2026-11-16 audit found was fixed. These differences remain o
 
 ## 10. CODE QUALITY METRICS
 
+Measured on 2026-12-15 against Java 0.2.9 and Python commit `fbab8c5`. Line counts are raw `wc -l` totals, comments and Javadoc included; Python's bundled CLI is excluded.
+
 | Metric | Python | Java |
 |--------|--------|------|
-| **Main source LOC** | ~3,500 LOC | ~15,000 LOC |
-| **Test LOC** | ~4,000 LOC | ~4,845 LOC |
-| **Example LOC** | ~2,000 LOC | ~2,800 LOC |
-| **Public classes** | ~15 major classes | ~20 major classes |
-| **Type definitions** | ~40 types | ~47 types |
-| **Exception types** | 6 | 6 |
-| **Example files** | 16 | 20 |
+| **Main source LOC** | ~14,900 LOC | ~34,400 LOC |
+| **Test LOC** | ~32,100 LOC | ~39,800 LOC |
+| **Example LOC** | ~3,400 LOC | ~6,800 LOC |
+| **Source files** | 27 | 221 |
+| **Type definitions** | 160 (top-level classes and aliases in `types.py`) | 180 (files under `types/`) |
+| **Exception types** | 7 | 8 (adds `QueryFailedException`) |
+| **Example files** | 20 | 33 |
 
-**Note:** Java LOC is higher due to verbosity (type annotations, builders, boilerplate) but functionality is equivalent.
+**Note:** Java LOC is higher due to verbosity (one public type per file, records, builders, kept old constructors, longer Javadoc) but functionality is equivalent.
 
 ---
 

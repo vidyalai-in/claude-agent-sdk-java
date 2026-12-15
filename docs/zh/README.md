@@ -574,11 +574,15 @@ MCP 能力（资源、提示词、补全）时，可以自行实现该接口并�
 | 事件 | 说明 |
 |-------|-------------|
 | `PreToolUse` | 工具执行之前 |
-| `PostToolUse` | 工具执行完成之后 |
+| `PostToolUse` | 工具成功执行之后 |
+| `PostToolUseFailure` | 工具执行失败之后 |
 | `UserPromptSubmit` | 用户提交提示词时 |
 | `Stop` | 会话停止时 |
+| `SubagentStart` | 子 agent 启动时 |
 | `SubagentStop` | 子 agent 停止时 |
 | `PreCompact` | 上下文压缩之前 |
+| `Notification` | 发生通知时 |
+| `PermissionRequest` | 请求权限时 |
 
 ### 示例：拦截危险命令
 

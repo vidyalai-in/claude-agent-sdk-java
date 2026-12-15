@@ -589,11 +589,15 @@ permitem processamento determinístico e feedback automatizado.
 | Evento | Descrição |
 |-------|-------------|
 | `PreToolUse` | Antes de uma ferramenta ser executada |
-| `PostToolUse` | Depois que uma ferramenta termina |
+| `PostToolUse` | Depois que uma ferramenta é executada com sucesso |
+| `PostToolUseFailure` | Depois que uma ferramenta falha |
 | `UserPromptSubmit` | Quando o usuário envia um prompt |
 | `Stop` | Quando a sessão para |
+| `SubagentStart` | Quando um subagente inicia |
 | `SubagentStop` | Quando um subagente para |
 | `PreCompact` | Antes da compactação de contexto |
+| `Notification` | Em uma notificação |
+| `PermissionRequest` | Quando uma permissão é solicitada |
 
 ### Exemplo: bloqueando comandos perigosos
 

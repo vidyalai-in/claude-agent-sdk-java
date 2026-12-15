@@ -585,11 +585,15 @@ MCP 기능(리소스, 프롬프트, 자동완성)이 필요한 애플리케이�
 | 이벤트 | 설명 |
 |-------|-------------|
 | `PreToolUse` | 도구 실행 전 |
-| `PostToolUse` | 도구 완료 후 |
+| `PostToolUse` | 도구가 성공한 후 |
+| `PostToolUseFailure` | 도구가 실패한 후 |
 | `UserPromptSubmit` | 사용자가 프롬프트를 제출할 때 |
 | `Stop` | 세션이 중지될 때 |
+| `SubagentStart` | 서브에이전트가 시작될 때 |
 | `SubagentStop` | 서브에이전트가 중지될 때 |
 | `PreCompact` | 컨텍스트 압축 전 |
+| `Notification` | 알림이 발생할 때 |
+| `PermissionRequest` | 권한이 요청될 때 |
 
 ### 예시: 위험한 명령 차단
 

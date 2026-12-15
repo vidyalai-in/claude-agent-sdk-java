@@ -588,11 +588,15 @@ SdkMcpTool<Map<String, Object>> crawl = SdkMcpTool.create(
 | イベント | 説明 |
 |-------|-------------|
 | `PreToolUse` | ツールの実行前 |
-| `PostToolUse` | ツールの完了後 |
+| `PostToolUse` | ツールが成功した後 |
+| `PostToolUseFailure` | ツールが失敗した後 |
 | `UserPromptSubmit` | ユーザーがプロンプトを送信したとき |
 | `Stop` | セッションが停止したとき |
+| `SubagentStart` | サブエージェントが開始したとき |
 | `SubagentStop` | サブエージェントが停止したとき |
 | `PreCompact` | コンテキスト圧縮の前 |
+| `Notification` | 通知が発生したとき |
+| `PermissionRequest` | 権限が要求されたとき |
 
 ### 例：危険なコマンドのブロック
 

@@ -580,11 +580,15 @@ Permiten un procesamiento determinista y realimentación automatizada.
 | Evento | Descripción |
 |-------|-------------|
 | `PreToolUse` | Antes de ejecutar una herramienta |
-| `PostToolUse` | Después de que una herramienta termina |
+| `PostToolUse` | Después de que una herramienta se ejecute con éxito |
+| `PostToolUseFailure` | Después de que una herramienta falle |
 | `UserPromptSubmit` | Cuando el usuario envía un prompt |
 | `Stop` | Cuando la sesión se detiene |
+| `SubagentStart` | Cuando arranca un subagente |
 | `SubagentStop` | Cuando un subagente se detiene |
 | `PreCompact` | Antes de la compactación del contexto |
+| `Notification` | Ante una notificación |
+| `PermissionRequest` | Cuando se solicita un permiso |
 
 ### Ejemplo: bloquear comandos peligrosos
 
